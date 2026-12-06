@@ -25,6 +25,13 @@ strict = true
 files = ["custom_components/judo"]
 show_error_codes = true
 
+[[tool.mypy.overrides]]
+# BinarySensorDeviceClass moved to binary_sensor/const.py (2026.x) and is
+# imported, not re-exported, by binary_sensor/__init__.py; that import path
+# works on every supported release.
+module = "homeassistant.components.binary_sensor"
+implicit_reexport = true
+
 # --- ruff: Home Assistant core's configuration ---------------------------------
 # Copied from https://github.com/home-assistant/core/blob/dev/pyproject.toml
 # ([tool.ruff*] sections). Deviations, each for a reason:
@@ -200,6 +207,9 @@ ignore = [
 "homeassistant.util.ulid" = "ulid_util"
 "homeassistant.util.uuid" = "uuid_util"
 "homeassistant.util.yaml" = "yaml_util"
+
+[tool.ruff.lint.flake8-import-conventions.banned-aliases]
+"probatio" = ["vol"]
 
 [tool.ruff.lint.flake8-pytest-style]
 fixture-parentheses = false

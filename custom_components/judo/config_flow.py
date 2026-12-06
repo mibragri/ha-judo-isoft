@@ -1,9 +1,14 @@
 """Config flow for JUDO."""
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import voluptuous as vol
+if TYPE_CHECKING:
+    # Home Assistant 2026.9+ validates with probatio and aliases voluptuous to
+    # it at runtime; older releases only have voluptuous.
+    import probatio as vol  # noqa: ICN002
+else:
+    import voluptuous as vol
 
 from homeassistant.config_entries import (
     ConfigEntry,
