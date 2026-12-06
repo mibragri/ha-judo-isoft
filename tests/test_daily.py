@@ -43,10 +43,10 @@ def feed(counter, readings, start=0.0, step=STEP, width=W, rate=RATE):
 
 def test_first_reading_waits_for_a_confirmation():
     """Without earlier state the first reading needs a second, consistent one (M2)."""
-    counter = daily.check(None, 5000, 0.0, RATE, W)
+    counter = daily.step(None, 5000, 0.0, RATE, W)[0]
     assert counter.value is None
     assert counter.pending == 5000
-    assert daily.check(counter, 5010, 300.0, RATE, W) == daily.Counter(5010, 300.0)
+    assert daily.step(counter, 5010, 300.0, RATE, W)[0] == daily.Counter(5010, 300.0)
 
 
 def test_first_reading_followed_by_an_unrelated_one_waits_again():
@@ -58,13 +58,13 @@ def test_first_reading_followed_by_an_unrelated_one_waits_again():
 
 def test_plausible_rise_is_published():
     """A rise the flow can explain is accepted at once."""
-    counter = daily.check(daily.Counter(5000, 0.0), 5400, 300.0, RATE, W)
+    counter = daily.step(daily.Counter(5000, 0.0), 5400, 300.0, RATE, W)[0]
     assert counter == daily.Counter(5400, 300.0)
 
 
 def test_unchanged_reading_moves_the_time_of_the_last_read():
     """The allowance counts from the last successful read (M1)."""
-    counter = daily.check(daily.Counter(5000, 0.0), 5000, 300.0, RATE, W)
+    counter = daily.step(daily.Counter(5000, 0.0), 5000, 300.0, RATE, W)[0]
     assert counter == daily.Counter(5000, 300.0)
 
 
@@ -75,7 +75,7 @@ def test_sentinels_are_never_accepted():
         counter, flags = feed(start, [sentinel] * 20, width=width)
         assert counter == start
         assert not any(flags)
-    assert daily.check(None, 0, 0.0, RATE, W) == daily.Counter(None, None)
+    assert daily.step(None, 0, 0.0, RATE, W)[0] == daily.Counter(None, None)
 
 
 def test_two_identical_bad_reads_are_not_a_restart():
@@ -112,7 +112,7 @@ def test_an_inconsistent_read_restarts_the_drop_series():
 
 def test_implausible_rise_is_held_back():
     """More than 6 m³/h over the elapsed time is a bad read."""
-    counter = daily.check(daily.Counter(202203339, 0.0), 0xFFFFFFFE, 300.0, RATE, W)
+    counter = daily.step(daily.Counter(202203339, 0.0), 0xFFFFFFFE, 300.0, RATE, W)[0]
     assert counter.value == 202203339
     assert counter.pending == 0xFFFFFFFE
 
@@ -139,7 +139,7 @@ def test_two_unrelated_bad_reads_are_not_a_confirmation():
 
 def test_long_gap_allows_a_larger_rise():
     """After an hour without contact up to 6 m³ is plausible."""
-    counter = daily.check(daily.Counter(1000, 0.0), 6900, 3600.0, RATE, W)
+    counter = daily.step(daily.Counter(1000, 0.0), 6900, 3600.0, RATE, W)[0]
     assert counter.value == 6900
 
 
@@ -147,19 +147,19 @@ def test_allowance_is_capped_after_a_long_absence():
     """Two weeks away allow at most a day at the maximum rate at once (M1)."""
     two_weeks = 14 * 86400.0
     cap = int(RATE * daily.MAX_WINDOW_S)
-    assert daily.check(daily.Counter(0, 0.0), cap, two_weeks, RATE, W).value == cap
-    held = daily.check(daily.Counter(1, 0.0), cap + 2, two_weeks, RATE, W)
+    assert daily.step(daily.Counter(0, 0.0), cap, two_weeks, RATE, W)[0].value == cap
+    held = daily.step(daily.Counter(1, 0.0), cap + 2, two_weeks, RATE, W)[0]
     assert held.value == 1
-    assert daily.check(held, cap + 3, two_weeks + 300, RATE, W).value == cap + 3
+    assert daily.step(held, cap + 3, two_weeks + 300, RATE, W)[0].value == cap + 3
 
 
 def test_unknown_time_of_the_last_read_allows_only_the_minimum_window():
     """A counter restored without a time accepts only the minimum allowance."""
     allowance = int(RATE * daily.MIN_WINDOW_S)
-    assert daily.check(daily.Counter(1, None), allowance + 1, 9e9, RATE, W).value == (
+    assert daily.step(daily.Counter(1, None), allowance + 1, 9e9, RATE, W)[0].value == (
         allowance + 1
     )
-    assert daily.check(daily.Counter(1, None), allowance + 2, 9e9, RATE, W).value == 1
+    assert daily.step(daily.Counter(1, None), allowance + 2, 9e9, RATE, W)[0].value == 1
 
 
 def test_counter_round_trips_through_storage():

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
-from custom_components.judo.api import JudoApi, JudoApiAuthError, JudoApiError
+from custom_components.judo.api import JudoApi, JudoApiAuthError, JudoApiError, Throttle
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -16,7 +16,7 @@ from .conftest import HOST, FakeJudo
 
 def make_api(hass: HomeAssistant) -> JudoApi:
     """An API client on the mocked session."""
-    return JudoApi(HOST, "admin", "pw", async_get_clientsession(hass))
+    return JudoApi(HOST, "admin", "pw", async_get_clientsession(hass), Throttle())
 
 
 async def test_reads_parse_the_registers(hass: HomeAssistant, judo: FakeJudo) -> None:
@@ -180,7 +180,7 @@ async def test_requests_carry_basic_auth(
 ) -> None:
     """The module's username and password go in a Basic auth header."""
     await JudoApi(
-        HOST, "admin", "pässword", async_get_clientsession(hass)
+        HOST, "admin", "pässword", async_get_clientsession(hass), Throttle()
     ).get_total_water_l()
     headers = aioclient_mock.mock_calls[-1][3]
     assert headers == {"Authorization": "Basic YWRtaW46cORzc3dvcmQ="}

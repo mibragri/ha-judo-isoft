@@ -162,13 +162,6 @@ def step(
     ), False
 
 
-def check(
-    counter: Counter | None, reading: int, at: float, max_per_s: float, width: int
-) -> Counter:
-    """The counter after a reading; see step()."""
-    return step(counter, reading, at, max_per_s, width)[0]
-
-
 @dataclass(frozen=True, slots=True)
 class DayMeter:
     """Where today's count stands.

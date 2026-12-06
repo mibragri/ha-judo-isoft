@@ -104,14 +104,10 @@ def _operating_time(data: str) -> dict[str, int]:
 
 
 def _service_contact(data: str) -> str | None:
-    if not data:
-        return None
-    raw = bytes.fromhex(data)
-    # Empty / unset slots are filled with 0xFF or 0x00.
-    if all(b in (0x00, 0xFF) for b in raw):
-        return None
-    # Strip the padding before decoding: "replace" would turn 0xFF into U+FFFD.
-    return raw.rstrip(b"\x00\xff ").decode("ascii", errors="replace") or None
+    # Unset slots are filled with 0xFF or 0x00. Strip the padding before
+    # decoding ("replace" would turn 0xFF into U+FFFD); all padding is None.
+    raw = bytes.fromhex(data).rstrip(b"\x00\xff ")
+    return raw.decode("ascii", errors="replace") or None
 
 
 def _first_byte(data: str) -> int:
@@ -144,7 +140,7 @@ class JudoApi:
         username: str,
         password: str,
         session: aiohttp.ClientSession,
-        throttle: Throttle | None = None,
+        throttle: Throttle,
     ) -> None:
         """Initialize the client."""
         self._base_url = f"http://{host}/api/rest"
@@ -153,7 +149,7 @@ class JudoApi:
         ).decode()
         self._headers = {"Authorization": f"Basic {credentials}"}
         self._session = session
-        self._throttle = throttle or Throttle()
+        self._throttle = throttle
 
     async def _request(
         self, method: str, register: str, *, expect_data: bool = True
@@ -205,7 +201,7 @@ class JudoApi:
         data = await self._request("GET", register, expect_data=expect_data)
         try:
             return parse(data)
-        except (ValueError, TypeError, IndexError) as err:
+        except ValueError as err:
             raise JudoApiError(f"unexpected value for {register}: {data!r}") from err
 
     # --- read methods ---
