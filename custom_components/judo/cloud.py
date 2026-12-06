@@ -47,8 +47,11 @@ DEVICE_DATA_URL = (
 class JudoCloud:
     """Async client for the myjudo.eu cloud relay.
 
-    Tokens are obtained on first use. When the backend answers a request
-    with status=error, the client logs in once more and repeats it.
+    A token is obtained on first use. When the backend answers a request made
+    with an older token with status=error, the client logs in once more and
+    repeats the request; while errors persist, at most every
+    CLOUD_RELOGIN_BACKOFF_S. A token obtained in the same call is not
+    replaced at once.
 
     The password hash and the token travel in the query string. Error
     messages therefore never include a URL or an aiohttp exception text.
@@ -107,27 +110,17 @@ class JudoCloud:
         self._token = token
         return token
 
-    async def _ensure_token(self) -> str:
-        if self._token is None:
-            return await self._login()
-        return self._token
-
-    async def _request_device_data(self, token: str) -> Any:
-        return await self._get(DEVICE_DATA_URL, {"token": token}, "device data")
-
     async def get_state(self) -> dict[str, Any]:
-        """Fetch the cloud device-data payload and return the parsed values.
-
-        On stale/expired tokens this transparently re-logs in once. While
-        errors persist, it logs in again at most every CLOUD_RELOGIN_BACKOFF_S.
-        """
+        """Fetch the cloud device-data payload and return the parsed values."""
         async with self._lock:
-            token = await self._ensure_token()
-            payload = await self._request_device_data(token)
+            fresh = self._token is None
+            token = await self._login() if self._token is None else self._token
+            payload = await self._get(DEVICE_DATA_URL, {"token": token}, "device data")
 
             now = time.monotonic()
             if (
-                isinstance(payload, dict)
+                not fresh
+                and isinstance(payload, dict)
                 and payload.get("status") == "error"
                 and (
                     self._relogin_at is None
@@ -140,7 +133,9 @@ class JudoCloud:
                 self._relogin_at = now
                 self._token = None
                 token = await self._login()
-                payload = await self._request_device_data(token)
+                payload = await self._get(
+                    DEVICE_DATA_URL, {"token": token}, "device data"
+                )
 
             if not isinstance(payload, dict) or payload.get("status") != "ok":
                 status = payload.get("status") if isinstance(payload, dict) else None
