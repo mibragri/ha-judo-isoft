@@ -1,7 +1,7 @@
 """Sensor entities for JUDO."""
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, datetime
 
 from homeassistant.components.sensor import (
@@ -47,15 +47,6 @@ class JudoSensorDescription(SensorEntityDescription):
     # the plausibility check after a restart without stored counters.
     counter: str | None = None
     scale: int = 1
-
-
-def _installation_date(data: JudoData) -> date | None:
-    """The date the user entered wins over the device's own, unreliable one."""
-    if data.commissioning_date is not None:
-        return data.commissioning_date
-    if data.installation_date is None:
-        return None
-    return dt_util.as_local(data.installation_date).date()
 
 
 SENSORS: tuple[JudoSensorDescription, ...] = (
@@ -146,14 +137,31 @@ SENSORS: tuple[JudoSensorDescription, ...] = (
         value_fn=lambda d: d.daily_total_l,
         last_reset_fn=lambda d: d.daily_reset,
     ),
-    JudoSensorDescription(
+)
+
+
+def _installation_date_sensor(commissioning: date | None) -> JudoSensorDescription:
+    """The date the user entered wins over the device's own, unreliable one.
+
+    Without the user's date the sensor is disabled by default.
+    """
+
+    def value(data: JudoData) -> date | None:
+        if commissioning is not None:
+            return commissioning
+        if data.installation_date is None:
+            return None
+        return dt_util.as_local(data.installation_date).date()
+
+    return JudoSensorDescription(
         key="installation_date",
         translation_key="installation_date",
         device_class=SensorDeviceClass.DATE,
         entity_category=EntityCategory.DIAGNOSTIC,
-        value_fn=_installation_date,
-    ),
-)
+        entity_registry_enabled_default=commissioning is not None,
+        value_fn=value,
+    )
+
 
 # Only added when the user has entered a commissioning date.
 COMMISSIONING_SENSORS: tuple[JudoSensorDescription, ...] = (
@@ -232,17 +240,10 @@ async def async_setup_entry(
 ) -> None:
     """Set up the sensors of a config entry."""
     coordinator = entry.runtime_data
-    descriptions = list(SENSORS)
-    if coordinator.commissioning_date is not None:
+    commissioning = coordinator.commissioning_date
+    descriptions = [*SENSORS, _installation_date_sensor(commissioning)]
+    if commissioning is not None:
         descriptions.extend(COMMISSIONING_SENSORS)
-    else:
-        # Without the user's date only the device's unreliable one is left.
-        descriptions = [
-            replace(desc, entity_registry_enabled_default=False)
-            if desc.key == "installation_date"
-            else desc
-            for desc in descriptions
-        ]
     if coordinator.cloud is not None:
         descriptions.extend(CLOUD_SENSORS)
     async_add_entities(

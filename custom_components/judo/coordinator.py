@@ -29,6 +29,8 @@ from .api import (
 from .cloud import JudoCloud, JudoCloudAuthError, JudoCloudError
 from .commissioning import days_in_service
 from .const import (
+    CONF_CLOUD_PASSWORD,
+    CONF_CLOUD_USER,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MAX_REGENERATIONS_PER_S,
@@ -81,8 +83,6 @@ class JudoData:
     daily_total_l: int | None = None
     daily_reset: datetime | None = None
     operating_minutes: int | None = None
-    # Set by the user, see CONF_COMMISSIONING_DATE.
-    commissioning_date: date | None = None
     days_in_service: int | None = None
 
     # Cloud-derived (only populated when myjudo.eu credentials are configured).
@@ -113,6 +113,17 @@ def async_get_api(hass: HomeAssistant, data: Mapping[str, Any]) -> JudoApi:
         password=data[CONF_PASSWORD],
         session=async_get_clientsession(hass),
         throttle=throttle,
+    )
+
+
+def async_get_cloud(hass: HomeAssistant, data: Mapping[str, Any]) -> JudoCloud | None:
+    """A client for myjudo.eu, if data has a cloud account and its password."""
+    if not (data.get(CONF_CLOUD_USER) and data.get(CONF_CLOUD_PASSWORD)):
+        return None
+    return JudoCloud(
+        username=data[CONF_CLOUD_USER],
+        password=data[CONF_CLOUD_PASSWORD],
+        session=async_get_clientsession(hass),
     )
 
 
@@ -364,7 +375,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
             self._settings_read_at = None
 
     async def _async_update_data(self) -> JudoData:
-        data = JudoData(commissioning_date=self.commissioning_date)
+        data = JudoData()
         if self.commissioning_date is not None:
             data.days_in_service = days_in_service(
                 self.commissioning_date, dt_util.now().date()

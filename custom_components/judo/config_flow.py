@@ -18,7 +18,6 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     DateSelector,
     TextSelector,
@@ -27,7 +26,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .api import JudoApiAuthError, JudoApiError
-from .cloud import JudoCloud, JudoCloudAuthError, JudoCloudError
+from .cloud import JudoCloudAuthError, JudoCloudError
 from .const import (
     CONF_CLOUD_PASSWORD,
     CONF_CLOUD_USER,
@@ -37,7 +36,7 @@ from .const import (
     DEFAULT_USERNAME,
     DOMAIN,
 )
-from .coordinator import async_get_api
+from .coordinator import async_get_api, async_get_cloud
 
 _CONNECTION_KEYS = (
     CONF_HOST,
@@ -133,12 +132,7 @@ async def _validate(
     except JudoApiError:
         return "cannot_connect", None, None
 
-    if check_cloud and data.get(CONF_CLOUD_USER):
-        cloud = JudoCloud(
-            data[CONF_CLOUD_USER],
-            data[CONF_CLOUD_PASSWORD],
-            async_get_clientsession(hass),
-        )
+    if check_cloud and (cloud := async_get_cloud(hass, data)) is not None:
         try:
             await cloud.get_state()
         except JudoCloudAuthError:

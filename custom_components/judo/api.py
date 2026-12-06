@@ -50,7 +50,7 @@ class JudoApiEmptyError(JudoApiError):
     """The module answered without data (unsupported register or rate limit)."""
 
 
-def _le_int(hexstr: str) -> int:
+def le_int(hexstr: str) -> int:
     """Parse a hex string as a little-endian unsigned integer."""
     return int.from_bytes(bytes.fromhex(hexstr), "little")
 
@@ -89,7 +89,7 @@ def _salt(data: str) -> dict[str, int]:
     """
     if len(data) < 8:
         raise ValueError("salt register too short")
-    return {"storage_mass_g": _le_int(data[0:4]), "range_days": _le_int(data[4:8])}
+    return {"storage_mass_g": le_int(data[0:4]), "range_days": le_int(data[4:8])}
 
 
 def _operating_time(data: str) -> dict[str, int]:
@@ -99,7 +99,7 @@ def _operating_time(data: str) -> dict[str, int]:
     return {
         "minutes": int(data[0:2], 16),
         "hours": int(data[2:4], 16),
-        "days": _le_int(data[4:8]),
+        "days": le_int(data[4:8]),
     }
 
 
@@ -214,7 +214,7 @@ class JudoApi:
 
     async def get_device_number(self) -> str:
         """Device (serial) number, stored as 4 LE bytes, shown as decimal."""
-        return str(await self._read(REG_DEVICE_NUMBER, _le_int))
+        return str(await self._read(REG_DEVICE_NUMBER, le_int))
 
     async def get_software_version(self) -> str:
         """Software version of the control unit."""
@@ -244,11 +244,11 @@ class JudoApi:
         # 4 LE bytes counting litres (not millilitres).
         # Confirmed against OStrama/judo_rest_api's PARAMS_QBM_H (divider=1000)
         # and cross-checked against the vendor app's m³ figure.
-        return await self._read(REG_TOTAL_WATER, _le_int)
+        return await self._read(REG_TOTAL_WATER, le_int)
 
     async def get_soft_water_l(self) -> int:
         """Soft water counter in litres (same format as the total counter)."""
-        return await self._read(REG_SOFT_WATER, _le_int)
+        return await self._read(REG_SOFT_WATER, le_int)
 
     async def get_operating_time(self) -> dict[str, int]:
         """Operating time as minutes, hours and days."""
