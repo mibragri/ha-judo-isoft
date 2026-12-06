@@ -121,7 +121,7 @@ async def test_sensors_without_data_are_unknown(
 async def test_missing_optional_registers(hass: HomeAssistant, judo: FakeJudo) -> None:
     """Salt warning and service contact are optional on some models."""
     judo.registers["5700"] = ""
-    judo.broken.add("5800")
+    judo.status["5800"] = 500
     entry = make_entry()
     await setup_entry(hass, entry)
     assert state(hass, entry, "sensor", "salt_warning_threshold").state == STATE_UNKNOWN
