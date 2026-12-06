@@ -6,8 +6,10 @@ rules:
   appropriate-polling:
     status: done
     comment: |
-      Every 5 minutes. The module only honours one request about every 11 s,
-      so one cycle of about ten reads takes about two minutes.
+      Every 5 minutes. The module only honours one request about every 11 s.
+      A cycle reads three registers; settings are read hourly and after an
+      action, static device info until it answered, operating time only while
+      its sensor is enabled, and registers that stay empty not at all.
   brands:
     status: done
     comment: Own artwork in custom_components/judo/brand/.
@@ -59,7 +61,8 @@ rules:
     status: done
     comment: |
       The coordinator logs once when the module becomes unavailable and once
-      when it is back; a rejected cloud login logs once and raises a repair issue.
+      when it is back; a rejected cloud login logs once, raises a repair issue
+      and stops the cloud requests until the entry is reloaded.
   parallel-updates: done
   reauthentication-flow: done
   test-coverage:
