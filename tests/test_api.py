@@ -92,6 +92,24 @@ async def test_bodies_that_are_not_usable_are_errors(
         await make_api(hass).get_total_water_l()
 
 
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('["data"]', "unexpected answer for 2800"),
+        ("5", "unexpected answer for 2800"),
+        ("{}", "empty response for 2800"),
+        ('{"data": ""}', "empty response for 2800"),
+    ],
+)
+async def test_error_texts_name_the_cause(
+    hass: HomeAssistant, judo: FakeJudo, body: str, message: str
+) -> None:
+    """Only an object without data hints at the rate limit (J3-14)."""
+    judo.bodies["2800"] = body
+    with pytest.raises(JudoApiError, match=message):
+        await make_api(hass).get_total_water_l()
+
+
 async def test_body_that_is_not_utf8_is_an_error(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
 ) -> None:

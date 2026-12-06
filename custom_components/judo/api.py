@@ -187,7 +187,9 @@ class JudoApi:
                 raise JudoApiError(f"invalid response for {register}") from err
             finally:
                 throttle.last_call = time.monotonic()
-        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict):
+            raise JudoApiError(f"unexpected answer for {register}")
+        data = payload.get("data")
         if data is not None and not isinstance(data, str):
             raise JudoApiError(f"unexpected data for {register}: {data!r}")
         if expect_data and not data:
