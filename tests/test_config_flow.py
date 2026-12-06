@@ -311,3 +311,20 @@ async def test_reconfigure_without_changes_does_not_need_the_module(
     )
     assert result["reason"] == "reconfigure_successful"
     assert judo.reads == []
+
+
+async def test_reauth_does_not_need_the_cloud(
+    hass: HomeAssistant, judo: FakeJudo, cloud: FakeCloud
+) -> None:
+    """Reauth asks only for the module's credentials and checks only those (J3-1)."""
+    entry = make_entry(cloud=True)
+    entry.add_to_hass(hass)
+    cloud.down = True
+    result = await entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_USERNAME: "admin", CONF_PASSWORD: "new"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_PASSWORD] == "new"
+    assert cloud.urls == []
