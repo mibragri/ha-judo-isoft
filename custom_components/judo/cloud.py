@@ -32,11 +32,26 @@ class JudoCloudAuthError(JudoCloudError):
     """myjudo.eu rejected the credentials."""
 
 
+# Fixed parts of the query are written out exactly as the backend expects
+# them; the variable parts (user, password hash, token) are passed as params,
+# so they are URL-encoded and never pasted into a string.
+_LOGIN_URL = (
+    f"{CLOUD_BASE_URL}/interface/?group=register&command=login&name=login"
+    "&nohash=Service&role=customer"
+)
+_DEVICE_DATA_URL = (
+    f"{CLOUD_BASE_URL}/interface/?group=register&command=get%20device%20data"
+)
+
+
 class JudoCloud:
     """Async client for the myjudo.eu cloud relay.
 
     Tokens are obtained on first use and refreshed transparently when the
     backend returns ``status=error / data=login failed``.
+
+    The password hash and the token travel in the query string. Error
+    messages therefore never include a URL or an aiohttp exception text.
     """
 
     def __init__(
@@ -45,6 +60,7 @@ class JudoCloud:
         password: str,
         session: aiohttp.ClientSession,
     ) -> None:
+        """Initialize the client."""
         self._user = username
         # The cloud API expects the MD5 hex digest, not the plaintext.
         self._pw_md5 = hashlib.md5(password.encode("utf-8")).hexdigest()
@@ -52,26 +68,31 @@ class JudoCloud:
         self._token: str | None = None
         self._lock = asyncio.Lock()
 
-    async def _login(self) -> str:
-        url = (
-            f"{CLOUD_BASE_URL}/interface/"
-            f"?group=register&command=login&name=login"
-            f"&user={self._user}&password={self._pw_md5}"
-            "&nohash=Service&role=customer"
-        )
+    async def _get(self, url: str, params: dict[str, str], what: str) -> Any:
+        """GET one interface URL and return the decoded JSON."""
         try:
-            async with asyncio.timeout(REQUEST_TIMEOUT):
-                async with self._session.get(url) as resp:
-                    if resp.status != 200:
-                        raise JudoCloudError(f"login HTTP {resp.status}")
-                    payload = await resp.json(content_type=None)
-        except asyncio.TimeoutError as err:
-            raise JudoCloudError("login timed out") from err
+            async with (
+                asyncio.timeout(REQUEST_TIMEOUT),
+                self._session.get(url, params=params) as resp,
+            ):
+                if resp.status != 200:
+                    raise JudoCloudError(f"{what}: HTTP {resp.status}")
+                return await resp.json(content_type=None)
+        # "from None": a chained aiohttp error may carry the URL with the
+        # password hash or token into a traceback.
+        except TimeoutError:
+            raise JudoCloudError(f"{what}: timed out") from None
         except aiohttp.ClientError as err:
-            raise JudoCloudError(f"login connection error: {err}") from err
-        except ValueError as err:
-            raise JudoCloudError("login answer is not JSON") from err
+            raise JudoCloudError(
+                f"{what}: connection error ({type(err).__name__})"
+            ) from None
+        except ValueError:
+            raise JudoCloudError(f"{what}: answer is not JSON") from None
 
+    async def _login(self) -> str:
+        payload = await self._get(
+            _LOGIN_URL, {"user": self._user, "password": self._pw_md5}, "login"
+        )
         if not isinstance(payload, dict) or "token" not in payload:
             # The server returns status=error / data="login failed" on bad creds.
             raise JudoCloudAuthError("login rejected by myjudo.eu")
@@ -85,23 +106,8 @@ class JudoCloud:
             return await self._login()
         return self._token
 
-    async def _request_device_data(self, token: str) -> dict[str, Any]:
-        url = (
-            f"{CLOUD_BASE_URL}/interface/"
-            f"?token={token}&group=register&command=get%20device%20data"
-        )
-        try:
-            async with asyncio.timeout(REQUEST_TIMEOUT):
-                async with self._session.get(url) as resp:
-                    if resp.status != 200:
-                        raise JudoCloudError(f"HTTP {resp.status}")
-                    return await resp.json(content_type=None)
-        except asyncio.TimeoutError as err:
-            raise JudoCloudError("device-data request timed out") from err
-        except aiohttp.ClientError as err:
-            raise JudoCloudError(f"connection error: {err}") from err
-        except ValueError as err:
-            raise JudoCloudError("device data is not JSON") from err
+    async def _request_device_data(self, token: str) -> Any:
+        return await self._get(_DEVICE_DATA_URL, {"token": token}, "device data")
 
     async def get_state(self) -> dict[str, Any]:
         """Fetch the cloud device-data payload and return the parsed values.
@@ -123,9 +129,8 @@ class JudoCloud:
                 payload = await self._request_device_data(token)
 
             if not isinstance(payload, dict) or payload.get("status") != "ok":
-                raise JudoCloudError(
-                    f"unexpected cloud response: {payload!r:.200}"
-                )
+                status = payload.get("status") if isinstance(payload, dict) else None
+                raise JudoCloudError(f"unexpected cloud response (status {status!r})")
 
             return _parse_state(payload)
 

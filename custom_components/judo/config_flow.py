@@ -1,13 +1,20 @@
 """Config flow for JUDO."""
-from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 import voluptuous as vol
-from homeassistant import config_entries
+
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
-from homeassistant.helpers import selector
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    DateSelector,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 
 from .api import JudoApiAuthError, JudoApiError
 from .cloud import JudoCloud, JudoCloudAuthError, JudoCloudError
@@ -21,7 +28,6 @@ from .const import (
 )
 from .coordinator import async_get_api
 
-
 _CONNECTION_KEYS = (
     CONF_HOST,
     CONF_USERNAME,
@@ -29,35 +35,67 @@ _CONNECTION_KEYS = (
     CONF_CLOUD_USER,
     CONF_CLOUD_PASSWORD,
 )
+_TEXT = TextSelector()
+_PASSWORD = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 
 
-def _user_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
-    d = defaults or {}
+def _schema(*, user_step: bool) -> vol.Schema:
+    """Connection form. Passwords are never pre-filled from a stored entry."""
+    password = (
+        vol.Optional(CONF_PASSWORD, default=DEFAULT_PASSWORD)
+        if user_step
+        else vol.Optional(CONF_PASSWORD)
+    )
     return vol.Schema(
         {
-            vol.Required(CONF_HOST, default=d.get(CONF_HOST, vol.UNDEFINED)): str,
-            vol.Optional(
-                CONF_USERNAME, default=d.get(CONF_USERNAME, DEFAULT_USERNAME)
-            ): str,
-            vol.Optional(
-                CONF_PASSWORD, default=d.get(CONF_PASSWORD, DEFAULT_PASSWORD)
-            ): str,
-            vol.Optional(
-                CONF_CLOUD_USER, default=d.get(CONF_CLOUD_USER, "")
-            ): str,
-            vol.Optional(
-                CONF_CLOUD_PASSWORD, default=d.get(CONF_CLOUD_PASSWORD, "")
-            ): str,
-            vol.Optional(
-                CONF_COMMISSIONING_DATE,
-                description={"suggested_value": d.get(CONF_COMMISSIONING_DATE)},
-            ): selector.DateSelector(),
+            vol.Required(CONF_HOST): _TEXT,
+            vol.Optional(CONF_USERNAME, default=DEFAULT_USERNAME): _TEXT,
+            password: _PASSWORD,
+            vol.Optional(CONF_CLOUD_USER): _TEXT,
+            vol.Optional(CONF_CLOUD_PASSWORD): _PASSWORD,
+            vol.Optional(CONF_COMMISSIONING_DATE): DateSelector(),
         }
     )
 
 
+def _merge(stored: Mapping[str, Any], user_input: dict[str, Any]) -> dict[str, Any]:
+    """Entry data from the form; a blank password keeps the stored one.
+
+    A blank cloud account removes the cloud credentials.
+    """
+    data = dict(stored)
+    data[CONF_HOST] = user_input[CONF_HOST]
+    data[CONF_USERNAME] = user_input[CONF_USERNAME]
+    if user_input.get(CONF_PASSWORD):
+        data[CONF_PASSWORD] = user_input[CONF_PASSWORD]
+    if user_input.get(CONF_CLOUD_USER):
+        data[CONF_CLOUD_USER] = user_input[CONF_CLOUD_USER]
+        if user_input.get(CONF_CLOUD_PASSWORD):
+            data[CONF_CLOUD_PASSWORD] = user_input[CONF_CLOUD_PASSWORD]
+    else:
+        data.pop(CONF_CLOUD_USER, None)
+        data.pop(CONF_CLOUD_PASSWORD, None)
+    if user_input.get(CONF_COMMISSIONING_DATE):
+        data[CONF_COMMISSIONING_DATE] = user_input[CONF_COMMISSIONING_DATE]
+    else:
+        data.pop(CONF_COMMISSIONING_DATE, None)
+    return data
+
+
+def _suggested(*values: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Values to pre-fill the form with, never a password."""
+    merged: dict[str, Any] = {}
+    for value in values:
+        merged |= value or {}
+    return {
+        key: value
+        for key, value in merged.items()
+        if key not in (CONF_PASSWORD, CONF_CLOUD_PASSWORD)
+    }
+
+
 async def _validate(
-    hass, user_input: dict[str, Any]
+    hass: HomeAssistant, data: Mapping[str, Any]
 ) -> tuple[str | None, str | None, str | None]:
     """Verify both local and (if configured) cloud credentials.
 
@@ -66,8 +104,9 @@ async def _validate(
     assignment. Only this one API talks to the module, so its rate limit
     holds.
     """
-    session = async_get_clientsession(hass)
-    api = async_get_api(hass, user_input)
+    if data.get(CONF_CLOUD_USER) and not data.get(CONF_CLOUD_PASSWORD):
+        return "cloud_password_required", None, None
+    api = async_get_api(hass, data)
     try:
         _, name = await api.get_device_type()
         device_number = await api.get_device_number()
@@ -76,10 +115,12 @@ async def _validate(
     except JudoApiError:
         return "cannot_connect", None, None
 
-    cloud_user = user_input.get(CONF_CLOUD_USER)
-    cloud_pw = user_input.get(CONF_CLOUD_PASSWORD)
-    if cloud_user and cloud_pw:
-        cloud = JudoCloud(cloud_user, cloud_pw, session)
+    if data.get(CONF_CLOUD_USER):
+        cloud = JudoCloud(
+            data[CONF_CLOUD_USER],
+            data[CONF_CLOUD_PASSWORD],
+            async_get_clientsession(hass),
+        )
         try:
             await cloud.get_state()
         except JudoCloudAuthError:
@@ -89,66 +130,57 @@ async def _validate(
     return None, device_number, name
 
 
-class JudoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+class JudoConfigFlow(ConfigFlow, domain=DOMAIN):
+    """Config flow for the JUDO connectivity module."""
+
     VERSION = 1
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.ConfigFlowResult:
+    ) -> ConfigFlowResult:
+        """Set up a module."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            # Drop empty cloud strings so we don't store "".
-            if not user_input.get(CONF_CLOUD_USER):
-                user_input.pop(CONF_CLOUD_USER, None)
-                user_input.pop(CONF_CLOUD_PASSWORD, None)
-            if not user_input.get(CONF_COMMISSIONING_DATE):
-                user_input.pop(CONF_COMMISSIONING_DATE, None)
-            err, device_number, name = await _validate(self.hass, user_input)
+            data = _merge({}, user_input)
+            err, device_number, name = await _validate(self.hass, data)
             if err:
                 errors["base"] = err
             else:
                 await self.async_set_unique_id(f"judo-{device_number}")
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(
-                    title=f"JUDO {name} ({device_number})",
-                    data=user_input,
+                    title=f"JUDO {name} ({device_number})", data=data
                 )
 
         return self.async_show_form(
             step_id="user",
-            data_schema=_user_schema(),
+            data_schema=self.add_suggested_values_to_schema(
+                _schema(user_step=True), _suggested(user_input)
+            ),
             errors=errors,
         )
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
-    ) -> config_entries.ConfigFlowResult:
+    ) -> ConfigFlowResult:
+        """Change the connection of a configured module."""
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}
         if user_input is not None:
-            if not user_input.get(CONF_CLOUD_USER):
-                user_input.pop(CONF_CLOUD_USER, None)
-                user_input.pop(CONF_CLOUD_PASSWORD, None)
-            if not user_input.get(CONF_COMMISSIONING_DATE):
-                user_input.pop(CONF_COMMISSIONING_DATE, None)
+            data = _merge(entry.data, user_input)
             # The connection is only checked when its settings changed, so the
             # commissioning date can be set while the module is unreachable.
             err = None
-            if any(user_input.get(key) != entry.data.get(key) for key in _CONNECTION_KEYS):
-                err, _, _ = await _validate(self.hass, user_input)
+            if any(data.get(key) != entry.data.get(key) for key in _CONNECTION_KEYS):
+                err, _, _ = await _validate(self.hass, data)
             if err:
                 errors["base"] = err
             else:
-                # Strip cloud creds from the stored entry if they were cleared.
-                merged = {**entry.data, **user_input}
-                if CONF_CLOUD_USER not in user_input:
-                    merged.pop(CONF_CLOUD_USER, None)
-                    merged.pop(CONF_CLOUD_PASSWORD, None)
-                if CONF_COMMISSIONING_DATE not in user_input:
-                    merged.pop(CONF_COMMISSIONING_DATE, None)
-                return self.async_update_reload_and_abort(entry, data=merged)
+                return self.async_update_reload_and_abort(entry, data=data)
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=_user_schema(entry.data),
+            data_schema=self.add_suggested_values_to_schema(
+                _schema(user_step=False), _suggested(entry.data, user_input)
+            ),
             errors=errors,
         )

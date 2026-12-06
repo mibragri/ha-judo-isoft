@@ -151,7 +151,9 @@ class FakeCloud:
             return AiohttpClientMockResponse(
                 method, url, exc=ClientConnectionError("down")
             )
-        if url.query.get("command") == "login":
+        # The client mock replaces the URL's query with the params (aiohttp
+        # extends it), so only the params are visible here.
+        if "user" in url.query:
             self.logins += 1
             return AiohttpClientMockResponse(
                 method, url, status=self.login_status, json=self.login_answer

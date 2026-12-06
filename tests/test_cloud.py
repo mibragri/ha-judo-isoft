@@ -1,7 +1,12 @@
 """Tests for the myjudo.eu client."""
 
-import pytest
+import hashlib
+import logging
 
+import pytest
+from yarl import URL
+
+from custom_components.judo import cloud as cloud_module
 from custom_components.judo.cloud import JudoCloud, JudoCloudAuthError, JudoCloudError
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -68,3 +73,52 @@ async def test_garbage_values_are_skipped(
     assert "days_until_maintenance" not in state
     assert "live_flow_l_per_h" not in state or state["live_flow_l_per_h"] is None
     assert state["status_text"] == "normal"
+
+
+async def test_credentials_are_sent_as_encoded_params(
+    hass: HomeAssistant, cloud: FakeCloud
+) -> None:
+    """User, hash and token are passed as params, never pasted into the URL (J8)."""
+    user = "a&b+c@example.com"
+    await JudoCloud(user, CLOUD_PASSWORD, async_get_clientsession(hass)).get_state()
+    login, data = cloud.urls
+    assert login.query["user"] == user
+    assert login.query["password"] == hashlib.md5(CLOUD_PASSWORD.encode()).hexdigest()
+    assert data.query["token"] == "tok-1"
+
+
+def test_fixed_query_parts_stay_as_the_backend_expects() -> None:
+    """aiohttp extends the fixed query with the params; the fixed part is unchanged."""
+    url = URL(cloud_module._DEVICE_DATA_URL).extend_query({"token": "t&1"})
+    assert str(url) == (
+        "https://www.myjudo.eu/interface/"
+        "?group=register&command=get%20device%20data&token=t%261"
+    )
+    url = URL(cloud_module._LOGIN_URL).extend_query({"user": "u", "password": "p"})
+    assert url.query["command"] == "login"
+    assert url.query["role"] == "customer"
+
+
+async def test_errors_and_logs_never_contain_secrets(
+    hass: HomeAssistant, cloud: FakeCloud, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Neither the password hash nor the token reaches an error text or a log (J8)."""
+    caplog.set_level(logging.DEBUG)
+    client = make_cloud(hass)
+    await client.get_state()
+    secrets = (hashlib.md5(CLOUD_PASSWORD.encode()).hexdigest(), "tok-1", CLOUD_PASSWORD)
+    messages = []
+    for attr, value in (("down", True), ("data_status", 500), ("data_body", "x")):
+        setattr(cloud, attr, value)
+        with pytest.raises(JudoCloudError) as err:
+            await client.get_state()
+        setattr(cloud, attr, {"down": False, "data_status": 200, "data_body": None}[attr])
+        messages.append(str(err.value))
+        assert err.value.__cause__ is None
+    cloud.payload = {"status": "error", "data": "tok-1"}
+    with pytest.raises(JudoCloudError) as err:
+        await client.get_state()
+    messages.append(str(err.value))
+    for secret in secrets:
+        assert all(secret not in message for message in messages)
+        assert secret not in caplog.text

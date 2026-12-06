@@ -29,7 +29,8 @@
     },
     "error": {
       "cannot_connect": "Failed to connect",
-      "invalid_auth": "Invalid authentication"
+      "invalid_auth": "Invalid authentication",
+      "cloud_password_required": "Enter the myjudo.eu password for this account"
     },
     "abort": {
       "already_configured": "Device is already configured."
