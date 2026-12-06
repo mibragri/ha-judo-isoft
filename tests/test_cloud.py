@@ -147,9 +147,16 @@ async def test_expired_token_is_renewed(hass: HomeAssistant, cloud: FakeCloud) -
 async def test_other_errors_renew_once_and_are_not_auth_errors(
     hass: HomeAssistant, cloud: FakeCloud
 ) -> None:
-    """Any error answer gets one fresh token; a lasting error is a cloud error (J13)."""
+    """An error with an older token gets one fresh token; it is a cloud error (J13).
+
+    A token obtained in the same call is not replaced at once (J3-10).
+    """
     client = make_cloud(hass)
     cloud.payload = {"status": "error", "data": "Session expired"}
+    with pytest.raises(JudoCloudError) as err:
+        await client.get_state()
+    assert type(err.value) is JudoCloudError
+    assert cloud.logins == 1
     with pytest.raises(JudoCloudError) as err:
         await client.get_state()
     assert type(err.value) is JudoCloudError
@@ -236,7 +243,7 @@ async def test_lasting_errors_log_in_again_at_most_every_30_minutes(
     client = make_cloud(hass)
     cloud.payload = {"status": "error", "data": "maintenance"}
     with patch("custom_components.judo.cloud.time.monotonic", lambda: clock[0]):
-        for minutes, logins in ((0, 2), (5, 2), (25, 2), (30, 3), (35, 3)):
+        for minutes, logins in ((0, 1), (5, 2), (30, 2), (35, 3), (40, 3)):
             clock[0] = 1000.0 + minutes * 60
             with pytest.raises(JudoCloudError):
                 await client.get_state()
