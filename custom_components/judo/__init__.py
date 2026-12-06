@@ -97,8 +97,26 @@ async def _async_options_updated(hass: HomeAssistant, entry: JudoConfigEntry) ->
     Reconfigure and reauth reload the entry themselves.
     """
     date = parse_date(entry.options.get(CONF_COMMISSIONING_DATE))
-    if date != entry.runtime_data.commissioning_date:
-        hass.config_entries.async_schedule_reload(entry.entry_id)
+    if date == entry.runtime_data.commissioning_date:
+        return
+    if date is not None:
+        _enable_installation_date(hass, entry)
+    hass.config_entries.async_schedule_reload(entry.entry_id)
+
+
+def _enable_installation_date(hass: HomeAssistant, entry: JudoConfigEntry) -> None:
+    """Enable the installation date the integration disabled for lack of a date.
+
+    The default only applies when the entity is first registered. An entity
+    the user disabled stays disabled.
+    """
+    ent_reg = er.async_get(hass)
+    for registered in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
+        if (
+            registered.unique_id == f"{entry.entry_id}_installation_date"
+            and registered.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+        ):
+            ent_reg.async_update_entity(registered.entity_id, disabled_by=None)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> bool:
