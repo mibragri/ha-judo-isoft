@@ -5,11 +5,14 @@ import re
 from unittest.mock import AsyncMock, patch
 
 from freezegun.api import FrozenDateTimeFactory
+import pytest
 from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMocker,
 )
 
+from custom_components.judo.const import DOMAIN
 from custom_components.judo.coordinator import async_get_api
+from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.const import (
     CONF_HOST,
     CONF_PASSWORD,
@@ -17,6 +20,7 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 
 from .conftest import (
     HOST,
@@ -108,3 +112,39 @@ async def test_unload_cancels_a_running_refresh(
     # The cancelled refresh released the module: this does not wait for it.
     async with asyncio.timeout(1):
         assert await api.get_total_water_l() == 100_000
+
+
+async def test_rejected_credentials_start_reauthentication(
+    hass: HomeAssistant, judo: FakeJudo, freezer: FrozenDateTimeFactory
+) -> None:
+    """HTTP 401 during a refresh asks the user to sign in again (J10)."""
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    judo.status["2800"] = 401
+    await next_cycle(hass, freezer)
+    flows = hass.config_entries.flow.async_progress()
+    assert [flow["context"]["source"] for flow in flows] == [SOURCE_REAUTH]
+    assert flows[0]["context"]["entry_id"] == entry.entry_id
+
+
+async def test_rejected_cloud_credentials_raise_one_repair_issue(
+    hass: HomeAssistant,
+    judo: FakeJudo,
+    cloud: FakeCloud,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A cloud auth failure is a repair issue, not a warning every cycle (J10)."""
+    cloud.login_answer = {"status": "error", "data": "login failed"}
+    entry = make_entry(cloud=True)
+    await setup_entry(hass, entry)
+    await next_cycle(hass, freezer)
+    issue_id = f"cloud_auth_failed_{entry.entry_id}"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+    assert caplog.text.count("rejected the cloud credentials") == 1
+    assert state(hass, entry, "sensor", "total_water").state == "100.0"
+
+    cloud.login_answer = {"status": "ok", "token": "tok-2"}
+    await next_cycle(hass, freezer)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+    assert state(hass, entry, "sensor", "live_flow").state == "120"

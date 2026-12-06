@@ -12,7 +12,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
@@ -144,6 +145,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         self._static_loaded = False
         self._static = JudoData()
         self._store = day_store(hass, entry_id)
+        self._cloud_issue_raised = False
         self._ledger: Ledger | None = None
 
     async def _load_ledger(self) -> Ledger:
@@ -163,6 +165,33 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         if ledger != self._ledger:
             self._ledger = ledger
             await self._store.async_save(ledger.as_stored())
+
+    @property
+    def _cloud_issue_id(self) -> str:
+        return f"cloud_auth_failed_{self.config_entry.entry_id}"
+
+    def _cloud_auth_failed(self) -> None:
+        """Raise a repair issue once instead of a warning every cycle."""
+        if self._cloud_issue_raised:
+            return
+        _LOGGER.warning("myjudo.eu rejected the cloud credentials")
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self._cloud_issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="cloud_auth_failed",
+            translation_placeholders={"title": self.config_entry.title},
+        )
+        self._cloud_issue_raised = True
+
+    def _cloud_auth_ok(self) -> None:
+        if self._cloud_issue_raised:
+            _LOGGER.info("myjudo.eu accepts the cloud credentials again")
+            self._cloud_issue_raised = False
+        # Also clears an issue left by the coordinator before a reload.
+        ir.async_delete_issue(self.hass, DOMAIN, self._cloud_issue_id)
 
     async def _load_static(self) -> None:
         """Load static device info once on first refresh."""
@@ -225,7 +254,10 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
                 f"{op['days']}d {op['hours']}h {op['minutes']}min"
             )
         except JudoApiAuthError as err:
-            raise UpdateFailed(f"auth error: {err}") from err
+            # Starts the reauthentication flow.
+            raise ConfigEntryAuthFailed(
+                translation_domain=DOMAIN, translation_key="invalid_auth"
+            ) from err
         except JudoApiError as err:
             raise UpdateFailed(str(err)) from err
 
@@ -255,11 +287,12 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         if self.cloud is not None:
             try:
                 cloud_state = await self.cloud.get_state()
-            except JudoCloudAuthError as err:
-                _LOGGER.warning("cloud auth failed: %s", err)
+            except JudoCloudAuthError:
+                self._cloud_auth_failed()
             except JudoCloudError as err:
                 _LOGGER.debug("cloud unavailable: %s", err)
             else:
+                self._cloud_auth_ok()
                 data.cloud_available = True
                 data.live_flow_l_per_h = cloud_state.get("live_flow_l_per_h")
                 data.input_hardness_dh = cloud_state.get("input_hardness_dh")
