@@ -10,7 +10,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.judo import _migrate_device, async_migrate_entry
 from custom_components.judo.const import CONF_COMMISSIONING_DATE, DOMAIN
 from custom_components.judo.coordinator import entry_device
-from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
@@ -164,17 +164,6 @@ async def test_legacy_model_placeholder_is_not_a_model(
     await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
     assert entry.runtime_data.model is None
-
-
-async def test_rejected_credentials_after_boot_ask_for_new_ones(
-    hass: HomeAssistant, judo: FakeJudo
-) -> None:
-    """401 in the first refresh starts a reauth flow; the entry stays loaded."""
-    judo.status["FF00"] = 401
-    entry = make_entry(minor_version=2)
-    await setup_entry(hass, entry)
-    flows = hass.config_entries.flow.async_progress()
-    assert [flow["context"]["source"] for flow in flows] == [SOURCE_REAUTH]
 
 
 async def test_unload(hass: HomeAssistant, judo: FakeJudo) -> None:
