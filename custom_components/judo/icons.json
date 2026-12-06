@@ -1,0 +1,29 @@
+{
+  "entity": {
+    "sensor": {
+      "salt_range": { "default": "mdi:calendar-clock" },
+      "salt_warning_threshold": { "default": "mdi:bell-alert" },
+      "service_contact": { "default": "mdi:phone" },
+      "live_flow": { "default": "mdi:waves-arrow-right" },
+      "input_hardness": { "default": "mdi:water-plus" },
+      "regeneration_count": { "default": "mdi:water-sync" },
+      "days_until_maintenance": { "default": "mdi:account-wrench" },
+      "status": {
+        "default": "mdi:information-outline",
+        "state": {
+          "regenerating": "mdi:autorenew",
+          "valve_locked": "mdi:water-off",
+          "leakage_protection": "mdi:shield-alert"
+        }
+      }
+    },
+    "button": {
+      "regeneration": { "default": "mdi:autorenew" },
+      "leakage_close": { "default": "mdi:water-off" },
+      "leakage_open": { "default": "mdi:water-check" }
+    },
+    "switch": {
+      "vacation_mode": { "default": "mdi:beach" }
+    }
+  }
+}

@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "JUDO Connectivity-Modul",
-        "description": "Verbindung zum JUDO Connectivity-Modul im lokalen Netzwerk herstellen. Die Cloud-Felder sind optional — wenn ausgefüllt, werden zusätzliche Live-Werte (Live-Durchfluss, Regenerationszähler, Notstromakku) angezeigt.",
+        "description": "Verbindung zum JUDO Connectivity-Modul im lokalen Netzwerk herstellen. Die Cloud-Felder sind optional: Wenn sie ausgefüllt sind, kommen Live-Durchfluss, Regenerationszähler und Notstromakku von myjudo.eu dazu.",
         "data": {
           "host": "IP-Adresse oder Hostname",
           "username": "Benutzername",
@@ -13,21 +13,30 @@
           "commissioning_date": "Inbetriebnahmedatum (optional)"
         },
         "data_description": {
+          "host": "Adresse des Connectivity-Moduls im Netzwerk, zum Beispiel 192.168.1.50.",
+          "username": "API-Benutzer auf dem Connectivity-Modul (Werkseinstellung: admin).",
+          "password": "Passwort dieses Benutzers auf dem Connectivity-Modul (Werkseinstellung: Connectivity).",
+          "cloud_user": "Anmeldename bei myjudo.eu. Leer lassen, um nur die lokale Verbindung zu nutzen.",
+          "cloud_password": "Passwort des myjudo.eu-Kontos.",
           "commissioning_date": "Der Tag, an dem die Anlage eingebaut wurde. Das Datum aus dem Gerät ist nicht verlässlich; mit dieser Angabe zeigt die Integration das richtige Datum und zählt die Tage in Betrieb."
         }
       },
       "reconfigure": {
         "title": "Verbindung anpassen",
+        "description": "Passwortfelder bleiben leer: Leer lassen behält die gespeicherten Passwörter. Wird das myjudo.eu-Konto gelöscht, nutzt die Integration die Cloud nicht mehr.",
         "data": {
           "host": "IP-Adresse oder Hostname",
           "username": "Benutzername",
           "password": "Passwort",
           "cloud_user": "myjudo.eu Benutzerkonto (optional)",
-          "cloud_password": "myjudo.eu Passwort (optional)",
-          "commissioning_date": "Inbetriebnahmedatum (optional)"
+          "cloud_password": "myjudo.eu Passwort (optional)"
         },
         "data_description": {
-          "commissioning_date": "Der Tag, an dem die Anlage eingebaut wurde. Das Datum aus dem Gerät ist nicht verlässlich; mit dieser Angabe zeigt die Integration das richtige Datum und zählt die Tage in Betrieb."
+          "host": "Adresse des Connectivity-Moduls im Netzwerk, zum Beispiel 192.168.1.50.",
+          "username": "API-Benutzer auf dem Connectivity-Modul (Werkseinstellung: admin).",
+          "password": "Leer lassen, um das gespeicherte Passwort zu behalten.",
+          "cloud_user": "Anmeldename bei myjudo.eu. Leer lassen, um nur die lokale Verbindung zu nutzen.",
+          "cloud_password": "Leer lassen, um das gespeicherte myjudo.eu-Passwort zu behalten."
         }
       },
       "reauth_confirm": {
@@ -38,8 +47,8 @@
           "password": "Passwort"
         },
         "data_description": {
-          "username": "API-Benutzer auf dem Connectivity-Modul.",
-          "password": "Passwort dieses Benutzers auf dem Connectivity-Modul."
+          "username": "API-Benutzer auf dem Connectivity-Modul (Werkseinstellung: admin).",
+          "password": "Passwort dieses Benutzers auf dem Connectivity-Modul (Werkseinstellung: Connectivity)."
         }
       }
     },
@@ -53,8 +62,21 @@
     "abort": {
       "already_configured": "Dieses Gerät ist bereits konfiguriert.",
       "reconfigure_successful": "Konfiguration erfolgreich aktualisiert — die Integration wird neu geladen.",
-      "wrong_device": "Unter dieser Adresse antwortet eine andere JUDO-Anlage. Bitte als neues Gerät hinzufügen.",
-      "reauth_successful": "Erneute Anmeldung erfolgreich."
+      "reauth_successful": "Erneute Anmeldung erfolgreich.",
+      "wrong_device": "Unter dieser Adresse antwortet eine andere JUDO-Anlage. Bitte als neues Gerät hinzufügen."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Optionen",
+        "data": {
+          "commissioning_date": "Inbetriebnahmedatum (optional)"
+        },
+        "data_description": {
+          "commissioning_date": "Der Tag, an dem die Anlage eingebaut wurde. Das Datum aus dem Gerät ist nicht verlässlich; mit dieser Angabe zeigt die Integration das richtige Datum und zählt die Tage in Betrieb."
+        }
+      }
     }
   },
   "entity": {
@@ -148,6 +170,9 @@
     },
     "cannot_connect": {
       "message": "Das Connectivity-Modul antwortet nicht: {error}"
+    },
+    "update_failed": {
+      "message": "Lesen vom Connectivity-Modul fehlgeschlagen: {error}"
     }
   },
   "issues": {

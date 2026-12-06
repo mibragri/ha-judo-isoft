@@ -8,7 +8,7 @@ from freezegun.api import FrozenDateTimeFactory
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.judo import _migrate_device, async_migrate_entry
-from custom_components.judo.const import DOMAIN
+from custom_components.judo.const import CONF_COMMISSIONING_DATE, DOMAIN
 from custom_components.judo.coordinator import entry_device
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.core import HomeAssistant
@@ -360,3 +360,14 @@ async def test_old_registry_shared_device_without_area(hass: HomeAssistant) -> N
     registry.add({entry.entry_id, "other"}, LEGACY)
     _migrate_device(hass, entry, registry)
     assert registry.async_get_device({(DOMAIN, DEVICE_NUMBER)}).area_id is None
+
+
+async def test_migration_moves_the_commissioning_date_to_the_options(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """0.2.8/0.2.9 kept the date in the entry data; it becomes an option."""
+    entry = make_entry(minor_version=1, data={CONF_COMMISSIONING_DATE: "2024-03-01"})
+    await setup_entry(hass, entry)
+    assert CONF_COMMISSIONING_DATE not in entry.data
+    assert entry.options == {CONF_COMMISSIONING_DATE: "2024-03-01"}
+    assert entry.runtime_data.commissioning_date.isoformat() == "2024-03-01"

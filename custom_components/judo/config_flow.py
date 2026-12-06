@@ -5,9 +5,14 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     DateSelector,
@@ -53,9 +58,14 @@ def _schema(*, user_step: bool) -> vol.Schema:
             password: _PASSWORD,
             vol.Optional(CONF_CLOUD_USER): _TEXT,
             vol.Optional(CONF_CLOUD_PASSWORD): _PASSWORD,
-            vol.Optional(CONF_COMMISSIONING_DATE): DateSelector(),
         }
     )
+
+
+_USER_SCHEMA = _schema(user_step=True).extend(
+    {vol.Optional(CONF_COMMISSIONING_DATE): DateSelector()}
+)
+_OPTIONS_SCHEMA = vol.Schema({vol.Optional(CONF_COMMISSIONING_DATE): DateSelector()})
 
 
 def _merge(stored: Mapping[str, Any], user_input: dict[str, Any]) -> dict[str, Any]:
@@ -75,11 +85,14 @@ def _merge(stored: Mapping[str, Any], user_input: dict[str, Any]) -> dict[str, A
     else:
         data.pop(CONF_CLOUD_USER, None)
         data.pop(CONF_CLOUD_PASSWORD, None)
-    if user_input.get(CONF_COMMISSIONING_DATE):
-        data[CONF_COMMISSIONING_DATE] = user_input[CONF_COMMISSIONING_DATE]
-    else:
-        data.pop(CONF_COMMISSIONING_DATE, None)
     return data
+
+
+def _options(user_input: Mapping[str, Any]) -> dict[str, Any]:
+    """Options from a form; an empty date is no date."""
+    if date := user_input.get(CONF_COMMISSIONING_DATE):
+        return {CONF_COMMISSIONING_DATE: date}
+    return {}
 
 
 def _suggested(*values: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -133,8 +146,15 @@ async def _validate(
 class JudoConfigFlow(ConfigFlow, domain=DOMAIN):
     """Config flow for the JUDO connectivity module."""
 
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Options: the commissioning date."""
+        return JudoOptionsFlow()
+
     VERSION = 1
-    # 1.2: the device is identified by the device number (see __init__).
+    # 1.2: the device is identified by the device number, the commissioning
+    # date is an option (see async_migrate_entry).
     MINOR_VERSION = 2
 
     async def async_step_user(
@@ -151,13 +171,15 @@ class JudoConfigFlow(ConfigFlow, domain=DOMAIN):
                 await self.async_set_unique_id(f"judo-{device_number}")
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(
-                    title=f"JUDO {name} ({device_number})", data=data
+                    title=f"JUDO {name} ({device_number})",
+                    data=data,
+                    options=_options(user_input),
                 )
 
         return self.async_show_form(
             step_id="user",
             data_schema=self.add_suggested_values_to_schema(
-                _schema(user_step=True), _suggested(user_input)
+                _USER_SCHEMA, _suggested(user_input)
             ),
             errors=errors,
         )
@@ -170,8 +192,8 @@ class JudoConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             data = _merge(entry.data, user_input)
-            # The connection is only checked when its settings changed, so the
-            # commissioning date can be set while the module is unreachable.
+            # Only a changed connection is checked; an unchanged form saves
+            # even while the module is unreachable.
             err = device_number = None
             if any(data.get(key) != entry.data.get(key) for key in _CONNECTION_KEYS):
                 err, device_number, _ = await _validate(self.hass, data)
@@ -225,4 +247,21 @@ class JudoConfigFlow(ConfigFlow, domain=DOMAIN):
             ),
             description_placeholders={"host": entry.data[CONF_HOST]},
             errors=errors,
+        )
+
+
+class JudoOptionsFlow(OptionsFlow):
+    """Options that need no connection to the module."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """The commissioning date."""
+        if user_input is not None:
+            return self.async_create_entry(data=_options(user_input))
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                _OPTIONS_SCHEMA, self.config_entry.options
+            ),
         )
