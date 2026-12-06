@@ -5,6 +5,7 @@ the HTTP requests through Home Assistant's aiohttp client mock. All values are
 made up.
 """
 
+import asyncio
 from collections.abc import Generator
 import re
 from typing import Any
@@ -69,6 +70,8 @@ class FakeJudo:
         self.bodies: dict[str, str] = {}  # registers answering with a raw body
         self.writes: list[str] = []
         self.reads: list[str] = []
+        # When set, requests for these registers wait until the event is set.
+        self.hold: dict[str, asyncio.Event] = {}
         pattern = re.compile(rf"^http://{re.escape(HOST)}/api/rest/")
         aioclient_mock.get(pattern, side_effect=self._handle)
         aioclient_mock.post(pattern, side_effect=self._handle)
@@ -78,6 +81,8 @@ class FakeJudo:
     ) -> AiohttpClientMockResponse:
         register = url.path.rsplit("/", 1)[1]
         (self.writes if method.upper() == "POST" else self.reads).append(register)
+        if register in self.hold:
+            await self.hold[register].wait()
         if register in self.broken:
             return AiohttpClientMockResponse(
                 method, url, exc=ClientConnectionError("down")

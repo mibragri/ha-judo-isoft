@@ -1,11 +1,32 @@
 """Tests for the data update coordinator."""
 
-from freezegun.api import FrozenDateTimeFactory
+import asyncio
+import re
+from unittest.mock import AsyncMock, patch
 
-from homeassistant.const import STATE_UNAVAILABLE
+from freezegun.api import FrozenDateTimeFactory
+from pytest_homeassistant_custom_component.test_util.aiohttp import (
+    AiohttpClientMocker,
+)
+
+from custom_components.judo.coordinator import async_get_api
+from homeassistant.const import (
+    CONF_HOST,
+    CONF_PASSWORD,
+    CONF_USERNAME,
+    STATE_UNAVAILABLE,
+)
 from homeassistant.core import HomeAssistant
 
-from .conftest import FakeCloud, FakeJudo, make_entry, next_cycle, setup_entry, state
+from .conftest import (
+    HOST,
+    FakeCloud,
+    FakeJudo,
+    make_entry,
+    next_cycle,
+    setup_entry,
+    state,
+)
 
 
 async def test_cloud_failure_keeps_local_sensors(
@@ -44,3 +65,46 @@ async def test_local_failure_makes_sensors_unavailable(
     judo.bodies["2800"] = "<html>busy</html>"
     await next_cycle(hass, freezer)
     assert state(hass, entry, "sensor", "total_water").state == STATE_UNAVAILABLE
+
+
+async def test_clients_for_one_module_share_the_rate_limit(
+    hass: HomeAssistant, judo: FakeJudo, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A config flow's client waits for the coordinator's last request (J7)."""
+    aioclient_mock.get(re.compile(r"^http://192\.0\.2\.99/"), json={"data": "01"})
+    first = async_get_api(hass, {CONF_HOST: HOST, CONF_USERNAME: "a", CONF_PASSWORD: "b"})
+    second = async_get_api(
+        hass, {CONF_HOST: HOST, CONF_USERNAME: "a", CONF_PASSWORD: "c"}
+    )
+    other = async_get_api(
+        hass, {CONF_HOST: "192.0.2.99", CONF_USERNAME: "a", CONF_PASSWORD: "b"}
+    )
+    with (
+        patch("custom_components.judo.api.MIN_API_GAP", 11.0),
+        patch("custom_components.judo.api.asyncio.sleep", AsyncMock()) as sleep,
+    ):
+        await first.get_total_water_l()
+        await other.get_target_hardness()
+        sleep.assert_not_called()
+        await second.get_soft_water_l()
+        sleep.assert_called_once()
+
+
+async def test_unload_cancels_a_running_refresh(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """A refresh still waiting on the module does not outlive the entry (J7)."""
+    judo.hold["2800"] = asyncio.Event()
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert judo.reads[-1] == "2800"  # the first refresh hangs here
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    del judo.hold["2800"]
+    api = async_get_api(hass, entry.data)
+    # The cancelled refresh released the module: this does not wait for it.
+    async with asyncio.timeout(1):
+        assert await api.get_total_water_l() == 100_000

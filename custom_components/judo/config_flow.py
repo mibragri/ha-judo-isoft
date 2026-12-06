@@ -9,7 +9,7 @@ from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import JudoApi, JudoApiAuthError, JudoApiError
+from .api import JudoApiAuthError, JudoApiError
 from .cloud import JudoCloud, JudoCloudAuthError, JudoCloudError
 from .const import (
     CONF_CLOUD_PASSWORD,
@@ -19,6 +19,7 @@ from .const import (
     DEFAULT_USERNAME,
     DOMAIN,
 )
+from .coordinator import async_get_api
 
 
 _CONNECTION_KEYS = (
@@ -66,12 +67,7 @@ async def _validate(
     holds.
     """
     session = async_get_clientsession(hass)
-    api = JudoApi(
-        host=user_input[CONF_HOST],
-        username=user_input[CONF_USERNAME],
-        password=user_input[CONF_PASSWORD],
-        session=session,
-    )
+    api = async_get_api(hass, user_input)
     try:
         _, name = await api.get_device_type()
         device_number = await api.get_device_number()
