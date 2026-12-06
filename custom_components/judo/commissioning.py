@@ -2,7 +2,6 @@
 
 No Home Assistant imports, so it can be tested on its own.
 """
-from __future__ import annotations
 
 from datetime import date
 from typing import Any
