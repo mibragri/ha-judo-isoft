@@ -1,17 +1,29 @@
 """Tests for the config flow."""
 
 from collections.abc import Generator
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+import voluptuous as vol
 
-from custom_components.judo.const import DOMAIN
+from custom_components.judo.const import CONF_CLOUD_PASSWORD, CONF_CLOUD_USER, DOMAIN
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.selector import TextSelectorType
 
-from .conftest import DEVICE_NUMBER, HOST, UNIQUE_ID, FakeJudo, make_entry
+from .conftest import (
+    CLOUD_PASSWORD,
+    CLOUD_USER,
+    DEVICE_NUMBER,
+    HOST,
+    UNIQUE_ID,
+    FakeCloud,
+    FakeJudo,
+    make_entry,
+)
 
 USER_INPUT = {CONF_HOST: HOST, CONF_USERNAME: "admin", CONF_PASSWORD: "pw"}
 
@@ -80,3 +92,147 @@ async def test_user_flow_aborts_for_a_configured_device(
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
+
+
+def _prefilled(schema: vol.Schema) -> dict[str, Any]:
+    """What the form shows before the user types: defaults and suggestions."""
+    shown = {}
+    for key in schema.schema:
+        if (suggested := (key.description or {}).get("suggested_value")) is not None:
+            shown[str(key)] = suggested
+        elif key.default is not vol.UNDEFINED:
+            shown[str(key)] = key.default()
+    return shown
+
+
+async def test_reconfigure_never_shows_stored_passwords(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """Stored passwords are not sent to the browser (J8)."""
+    entry = make_entry(cloud=True, data={CONF_PASSWORD: "local-secret"})
+    entry.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    shown = _prefilled(result["data_schema"])
+    assert shown[CONF_HOST] == HOST
+    assert shown[CONF_CLOUD_USER] == CLOUD_USER
+    assert CONF_PASSWORD not in shown
+    assert CONF_CLOUD_PASSWORD not in shown
+    for key in result["data_schema"].schema:
+        if str(key) in (CONF_PASSWORD, CONF_CLOUD_PASSWORD):
+            selector = result["data_schema"].schema[key]
+            assert selector.config["type"] == TextSelectorType.PASSWORD
+
+
+async def test_reconfigure_blank_passwords_keep_the_stored_ones(
+    hass: HomeAssistant, judo: FakeJudo, cloud: FakeCloud
+) -> None:
+    """Changing the host without retyping passwords keeps them (J8)."""
+    entry = make_entry(cloud=True, data={CONF_PASSWORD: "local-secret"})
+    entry.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_HOST: HOST, CONF_USERNAME: "service", CONF_CLOUD_USER: CLOUD_USER},
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_USERNAME] == "service"
+    assert entry.data[CONF_PASSWORD] == "local-secret"
+    assert entry.data[CONF_CLOUD_PASSWORD] == CLOUD_PASSWORD
+
+
+async def test_reconfigure_new_passwords_replace_the_stored_ones(
+    hass: HomeAssistant, judo: FakeJudo, cloud: FakeCloud
+) -> None:
+    """Typed passwords are validated and stored."""
+    entry = make_entry(cloud=True)
+    entry.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_HOST: HOST,
+            CONF_USERNAME: "admin",
+            CONF_PASSWORD: "new",
+            CONF_CLOUD_USER: CLOUD_USER,
+            CONF_CLOUD_PASSWORD: "new-cloud",
+        },
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_PASSWORD] == "new"
+    assert entry.data[CONF_CLOUD_PASSWORD] == "new-cloud"
+    assert cloud.logins == 1
+
+
+async def test_reconfigure_blank_cloud_account_removes_the_cloud(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """Clearing the cloud account removes both cloud fields."""
+    entry = make_entry(cloud=True)
+    entry.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: HOST, CONF_USERNAME: "admin"}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert CONF_CLOUD_USER not in entry.data
+    assert CONF_CLOUD_PASSWORD not in entry.data
+
+
+async def test_cloud_account_without_password_is_an_error(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """A cloud account needs a password."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_USER},
+        data={**USER_INPUT, CONF_CLOUD_USER: CLOUD_USER},
+    )
+    assert result["errors"] == {"base": "cloud_password_required"}
+    assert CONF_PASSWORD not in _prefilled(result["data_schema"]) or (
+        _prefilled(result["data_schema"])[CONF_PASSWORD] == "Connectivity"
+    )
+
+
+@pytest.mark.parametrize(
+    ("setup", "error"),
+    [
+        ({"login_answer": {"status": "error", "data": "login failed"}}, "cloud_invalid_auth"),
+        ({"down": True}, "cloud_cannot_connect"),
+    ],
+)
+async def test_user_flow_checks_the_cloud(
+    hass: HomeAssistant,
+    judo: FakeJudo,
+    cloud: FakeCloud,
+    setup: dict[str, Any],
+    error: str,
+) -> None:
+    """Cloud credentials are validated with the local ones."""
+    for attr, value in setup.items():
+        setattr(cloud, attr, value)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_USER},
+        data={
+            **USER_INPUT,
+            CONF_CLOUD_USER: CLOUD_USER,
+            CONF_CLOUD_PASSWORD: CLOUD_PASSWORD,
+        },
+    )
+    assert result["errors"] == {"base": error}
+
+
+async def test_reconfigure_reports_errors(hass: HomeAssistant, judo: FakeJudo) -> None:
+    """A changed connection that does not work is not stored."""
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    judo.status["FF00"] = 401
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_HOST: HOST, CONF_USERNAME: "admin", CONF_PASSWORD: "wrong"},
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "invalid_auth"}
+    assert entry.data[CONF_PASSWORD] == "pw"

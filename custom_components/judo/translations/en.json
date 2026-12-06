@@ -35,7 +35,8 @@
       "cannot_connect": "Failed to connect",
       "invalid_auth": "Invalid authentication",
       "cloud_cannot_connect": "Could not reach myjudo.eu",
-      "cloud_invalid_auth": "myjudo.eu rejected the credentials"
+      "cloud_invalid_auth": "myjudo.eu rejected the credentials",
+      "cloud_password_required": "Enter the myjudo.eu password for this account"
     },
     "abort": {
       "already_configured": "Device is already configured.",
