@@ -8,6 +8,12 @@ DEFAULT_SCAN_INTERVAL = 300  # seconds
 MIN_API_GAP = 11.0  # seconds between API calls (firmware rate-limit)
 REQUEST_TIMEOUT = 15  # seconds
 
+# Plausibility of counters that feed long-term statistics (see daily.py): the
+# most a counter can gain per second. 6 m³/h is far above what a household
+# softener passes; a regeneration takes longer than ten minutes.
+MAX_WATER_L_PER_S = 6000 / 3600
+MAX_REGENERATIONS_PER_S = 1 / 600
+
 # Optional cloud relay (myjudo.eu). Used to surface live values that the
 # local connectivity-module API does not expose (live flow, battery backup,
 # regeneration count). Disabled unless the user provides credentials.

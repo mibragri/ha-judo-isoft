@@ -17,8 +17,13 @@ from homeassistant.util import dt as dt_util
 from .api import JudoApi, JudoApiAuthError, JudoApiError
 from .cloud import JudoCloud, JudoCloudAuthError, JudoCloudError
 from .commissioning import days_in_service
-from .const import DEFAULT_SCAN_INTERVAL, DOMAIN
-from .daily import DayMeter, advance
+from .const import (
+    DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
+    MAX_REGENERATIONS_PER_S,
+    MAX_WATER_L_PER_S,
+)
+from .daily import Ledger, advance, check
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -94,26 +99,26 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         self.commissioning_date = commissioning_date
         self._static_loaded = False
         self._static = JudoData()
-        self._day_store = day_store(hass, entry_id)
-        self._day_meter: DayMeter | None = None
-        self._day_loaded = False
+        self._store = day_store(hass, entry_id)
+        self._ledger: Ledger | None = None
 
-    async def _count_day(self, total_m3: float) -> DayMeter:
-        """Feed a counter reading into today's count and store it when it changed."""
-        if not self._day_loaded:
+    async def _load_ledger(self) -> Ledger:
+        """Counters and today's count as stored before the last restart."""
+        if self._ledger is None:
             try:
-                self._day_meter = DayMeter.from_stored(await self._day_store.async_load())
+                stored = await self._store.async_load()
             except Exception:  # noqa: BLE001 - an unreadable file must not take every sensor down
-                _LOGGER.warning("daily count could not be loaded, starting over", exc_info=True)
-            self._day_loaded = True
-        now = dt_util.now()
-        meter = advance(
-            self._day_meter, now.date().isoformat(), round(total_m3 * 1000), now.isoformat()
-        )
-        if meter != self._day_meter:
-            self._day_meter = meter
-            await self._day_store.async_save(meter.as_stored())
-        return meter
+                _LOGGER.warning(
+                    "stored counters could not be loaded, starting over", exc_info=True
+                )
+                stored = None
+            self._ledger = Ledger.from_stored(stored, "total")
+        return self._ledger
+
+    async def _save_ledger(self, ledger: Ledger) -> None:
+        if ledger != self._ledger:
+            self._ledger = ledger
+            await self._store.async_save(ledger.as_stored())
 
     async def _load_static(self) -> None:
         """Load static device info once on first refresh."""
@@ -166,15 +171,8 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
                 data.service_contact = await self.api.get_service_contact()
             except JudoApiError:
                 data.service_contact = None
-            data.total_water_m3 = await self.api.get_total_water()
-            meter = await self._count_day(data.total_water_m3)
-            data.daily_total_l = meter.litres
-            data.daily_reset = (
-                dt_util.parse_datetime(meter.since)
-                if meter.since
-                else dt_util.start_of_local_day(date.fromisoformat(meter.date))
-            )
-            data.soft_water_m3 = await self.api.get_soft_water()
+            total_l = await self.api.get_total_water_l()
+            soft_l = await self.api.get_soft_water_l()
             op = await self.api.get_operating_time()
             data.operating_minutes = op["minutes"]
             data.operating_hours = op["hours"]
@@ -187,6 +185,29 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         except JudoApiError as err:
             raise UpdateFailed(str(err)) from err
 
+        # Only plausible counter values are published (see daily.py).
+        ledger = await self._load_ledger()
+        now = dt_util.now()
+        at = now.timestamp()
+        counters = dict(ledger.counters)
+        total = counters["total"] = check(
+            counters.get("total"), total_l, at, MAX_WATER_L_PER_S
+        )
+        soft = counters["soft"] = check(
+            counters.get("soft"), soft_l, at, MAX_WATER_L_PER_S
+        )
+        meter = advance(
+            ledger.day, now.date().isoformat(), total.value, now.isoformat()
+        )
+        data.total_water_m3 = total.value / 1000
+        data.soft_water_m3 = soft.value / 1000
+        data.daily_total_l = meter.litres
+        data.daily_reset = (
+            dt_util.parse_datetime(meter.since)
+            if meter.since
+            else dt_util.start_of_local_day(date.fromisoformat(meter.date))
+        )
+
         if self.cloud is not None:
             try:
                 cloud_state = await self.cloud.get_state()
@@ -198,7 +219,15 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
                 data.cloud_available = True
                 data.live_flow_l_per_h = cloud_state.get("live_flow_l_per_h")
                 data.input_hardness_dh = cloud_state.get("input_hardness_dh")
-                data.regeneration_count = cloud_state.get("regeneration_count")
+                regenerations = cloud_state.get("regeneration_count")
+                if regenerations is not None:
+                    counter = counters["regenerations"] = check(
+                        counters.get("regenerations"),
+                        regenerations,
+                        at,
+                        MAX_REGENERATIONS_PER_S,
+                    )
+                    data.regeneration_count = counter.value
                 data.regeneration_active = cloud_state.get("regeneration_active")
                 data.battery_backup_percent = cloud_state.get(
                     "battery_backup_percent"
@@ -219,6 +248,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
                     if cloud_state.get(k) is not None
                 }
 
+        await self._save_ledger(Ledger(meter, counters))
         data.last_full_refresh = datetime.now()
         return data
 
