@@ -69,6 +69,8 @@ class JudoCloud:
             raise JudoCloudError("login timed out") from err
         except aiohttp.ClientError as err:
             raise JudoCloudError(f"login connection error: {err}") from err
+        except ValueError as err:
+            raise JudoCloudError("login answer is not JSON") from err
 
         if not isinstance(payload, dict) or "token" not in payload:
             # The server returns status=error / data="login failed" on bad creds.
@@ -98,6 +100,8 @@ class JudoCloud:
             raise JudoCloudError("device-data request timed out") from err
         except aiohttp.ClientError as err:
             raise JudoCloudError(f"connection error: {err}") from err
+        except ValueError as err:
+            raise JudoCloudError("device data is not JSON") from err
 
     async def get_state(self) -> dict[str, Any]:
         """Fetch the cloud device-data payload and return the parsed values.
@@ -145,7 +149,7 @@ def _index_data(payload: dict[str, Any], index: int) -> str | None:
         data = payload["data"][0]["data"][0]["data"][str(index)]["data"]
     except (KeyError, IndexError, TypeError):
         return None
-    if data == "":
+    if not isinstance(data, str) or not data:
         return None
     return data
 
