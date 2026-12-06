@@ -99,9 +99,7 @@ class JudoCloud:
         elif _is_rejection(payload):
             raise JudoCloudAuthError("login rejected by myjudo.eu")
         else:
-            raise JudoCloudError(
-                f"login: no token (status {payload.get('status')!r})"
-            )
+            raise JudoCloudError(f"login: no token (status {payload.get('status')!r})")
         _LOGGER.debug("cloud login successful")
         self._token = token
         return token
@@ -140,12 +138,14 @@ class JudoCloud:
 
 def _is_rejection(payload: dict[str, Any]) -> bool:
     """Whether a login answer rejects the credentials (status=error / "login failed")."""
-    return payload.get("status") == "error" and "login failed" in str(
-        payload.get("data", "")
-    ).lower()
+    return (
+        payload.get("status") == "error"
+        and "login failed" in str(payload.get("data", "")).lower()
+    )
 
 
 # --- parser -----------------------------------------------------------------
+
 
 def _le_int(hexstr: str, start: int, end: int) -> int | None:
     """Parse a little-endian unsigned integer from a hex sub-string."""

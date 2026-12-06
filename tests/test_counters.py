@@ -79,7 +79,13 @@ async def test_upgrade_from_0_2_9_guards_the_first_reading(
     hass_storage[f"judo.{entry.entry_id}.daily_baseline"] = {
         "version": 1,
         "key": f"judo.{entry.entry_id}.daily_baseline",
-        "data": {"date": "2000-01-01", "base_l": 99_000, "last_l": 100_000, "low": False, "since": None},
+        "data": {
+            "date": "2000-01-01",
+            "base_l": 99_000,
+            "last_l": 100_000,
+            "low": False,
+            "since": None,
+        },
     }
     judo.registers["2800"] = le(0xFFFFFFFF)
     await setup_entry(hass, entry)

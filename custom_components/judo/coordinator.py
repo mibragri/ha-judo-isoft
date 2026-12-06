@@ -289,7 +289,9 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         soft = counters["soft"] = check(
             counters.get("soft"), soft_l, at, MAX_WATER_L_PER_S
         )
-        meter = advance(ledger.day, now.date().isoformat(), total.value, now.isoformat())
+        meter = advance(
+            ledger.day, now.date().isoformat(), total.value, now.isoformat()
+        )
         data.total_water_m3 = total.value / 1000
         data.soft_water_m3 = soft.value / 1000
         data.daily_total_l = meter.litres

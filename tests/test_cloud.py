@@ -108,13 +108,19 @@ async def test_errors_and_logs_never_contain_secrets(
     caplog.set_level(logging.DEBUG)
     client = make_cloud(hass)
     await client.get_state()
-    secrets = (hashlib.md5(CLOUD_PASSWORD.encode()).hexdigest(), "tok-1", CLOUD_PASSWORD)
+    secrets = (
+        hashlib.md5(CLOUD_PASSWORD.encode()).hexdigest(),
+        "tok-1",
+        CLOUD_PASSWORD,
+    )
     messages = []
     for attr, value in (("down", True), ("data_status", 500), ("data_body", "x")):
         setattr(cloud, attr, value)
         with pytest.raises(JudoCloudError) as err:
             await client.get_state()
-        setattr(cloud, attr, {"down": False, "data_status": 200, "data_body": None}[attr])
+        setattr(
+            cloud, attr, {"down": False, "data_status": 200, "data_body": None}[attr]
+        )
         messages.append(str(err.value))
         assert err.value.__cause__ is None
     cloud.payload = {"status": "error", "data": "tok-1"}
