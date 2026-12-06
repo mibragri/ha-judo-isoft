@@ -137,18 +137,26 @@ async def test_rejected_cloud_credentials_raise_one_repair_issue(
     freezer: FrozenDateTimeFactory,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A cloud auth failure is a repair issue, not a warning every cycle (J10)."""
+    """A cloud auth failure is a repair issue, not a warning every cycle (J10).
+
+    The rejected credentials are not sent again until the entry is reloaded,
+    which reconfigure does (J3-4).
+    """
     cloud.login_answer = {"status": "error", "data": "login failed"}
     entry = make_entry(cloud=True)
     await setup_entry(hass, entry)
-    await next_cycle(hass, freezer)
+    for _ in range(3):
+        await next_cycle(hass, freezer)
     issue_id = f"cloud_auth_failed_{entry.entry_id}"
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
     assert caplog.text.count("rejected the cloud credentials") == 1
+    assert cloud.logins == 1
     assert state(hass, entry, "sensor", "total_water").state == "100.0"
+    assert state(hass, entry, "sensor", "live_flow").state == STATE_UNAVAILABLE
 
     cloud.login_answer = {"status": "ok", "token": "tok-2"}
-    await next_cycle(hass, freezer)
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
     assert state(hass, entry, "sensor", "live_flow").state == "120"
 
