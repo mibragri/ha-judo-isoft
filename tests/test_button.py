@@ -1,5 +1,7 @@
 """Tests for the action buttons."""
 
+import asyncio
+
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -29,14 +31,18 @@ from .conftest import (
 )
 
 
-async def _regenerate(hass: HomeAssistant, entry: MockConfigEntry) -> None:
-    """Press the regeneration button."""
+async def _regenerate(
+    hass: HomeAssistant, entry: MockConfigEntry, *, wait: bool = True
+) -> None:
+    """Press the regeneration button; wait for its cloud refresh unless told not to."""
     await hass.services.async_call(
         BUTTON_DOMAIN,
         SERVICE_PRESS,
         {ATTR_ENTITY_ID: entity_id(hass, entry, "button", "regeneration")},
         blocking=True,
     )
+    if wait:
+        await hass.async_block_till_done(wait_background_tasks=True)
 
 
 @pytest.mark.parametrize(
@@ -178,3 +184,29 @@ async def test_regeneration_before_any_values(
     await _regenerate(hass, entry)
     assert judo.writes == ["350000"]
     assert entry.runtime_data.data is None
+
+
+async def test_other_actions_do_not_wait_for_the_cloud(
+    hass: HomeAssistant, judo: FakeJudo, cloud: FakeCloud
+) -> None:
+    """The cloud refresh after a press runs in the background (V-4).
+
+    Presses of this platform go one at a time; a leak automation closing the
+    valve must not wait for myjudo.eu.
+    """
+    entry = make_entry(cloud=True)
+    await setup_entry(hass, entry)
+    cloud.hold = asyncio.Event()
+    requests = len(cloud.urls)
+    async with asyncio.timeout(1):
+        await _regenerate(hass, entry, wait=False)
+        await hass.services.async_call(
+            BUTTON_DOMAIN,
+            SERVICE_PRESS,
+            {ATTR_ENTITY_ID: entity_id(hass, entry, "button", "leakage_close")},
+            blocking=True,
+        )
+    assert judo.writes == ["350000", "3C00"]
+    assert len(cloud.urls) == requests + 1  # the refresh still waits
+    cloud.hold.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
