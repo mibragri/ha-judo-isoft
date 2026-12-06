@@ -5,7 +5,11 @@ import logging
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import (
+    device_registry as dr,
+    entity_registry as er,
+    issue_registry as ir,
+)
 
 from .commissioning import parse_date
 from .const import CONF_COMMISSIONING_DATE, CONF_MODEL, DOMAIN
@@ -15,6 +19,7 @@ from .coordinator import (
     JudoCoordinator,
     async_get_api,
     async_get_cloud,
+    cloud_issue_id,
     day_store,
     device_is_shared,
     device_number,
@@ -111,8 +116,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> boo
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> None:
-    """Remove the stored counters along with the entry."""
+    """Remove the stored counters and the cloud repair issue along with the entry."""
     await day_store(hass, entry.entry_id).async_remove()
+    ir.async_delete_issue(hass, DOMAIN, cloud_issue_id(entry.entry_id))
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

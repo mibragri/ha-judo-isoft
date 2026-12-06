@@ -362,3 +362,29 @@ async def test_empty_answers_count_only_in_cycles_that_succeed(
         config_entry_id=entry.entry_id, identifiers={(DOMAIN, DEVICE_NUMBER)}
     )
     assert device.sw_version == "4.01"
+
+
+async def test_no_cloud_request_after_unload(
+    hass: HomeAssistant, judo: FakeJudo, cloud: FakeCloud
+) -> None:
+    """An unloaded coordinator does not ask the cloud any more (V-7)."""
+    entry = make_entry(cloud=True)
+    await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    await hass.config_entries.async_unload(entry.entry_id)
+    requests = len(cloud.urls)
+    await coordinator.async_refresh_cloud()
+    assert len(cloud.urls) == requests
+
+
+async def test_removal_clears_the_cloud_repair_issue(
+    hass: HomeAssistant, judo: FakeJudo, cloud: FakeCloud
+) -> None:
+    """No repair issue is left for an entry that no longer exists (V-7)."""
+    cloud.login_answer = {"status": "error", "data": "login failed"}
+    entry = make_entry(cloud=True)
+    await setup_entry(hass, entry)
+    issue_id = f"cloud_auth_failed_{entry.entry_id}"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+    await hass.config_entries.async_remove(entry.entry_id)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
