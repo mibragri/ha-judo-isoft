@@ -1,8 +1,6 @@
 """Binary sensors for JUDO (e.g. connectivity status)."""
 from __future__ import annotations
 
-from datetime import timedelta
-
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
@@ -11,7 +9,6 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import JudoCoordinator
@@ -37,15 +34,15 @@ class JudoConnectivity(CoordinatorEntity[JudoCoordinator], BinarySensorEntity):
         self._attr_device_info = coordinator.device_info
 
     @property
-    def is_on(self) -> bool:
-        # Connected = last successful update is within 2× scan interval
+    def available(self) -> bool:
+        """Always available: a failing module is shown as disconnected."""
+        return True
+
+    @property
+    def is_on(self) -> bool | None:
+        """Whether the last refresh reached the module; unknown before the first."""
         if not self.coordinator.last_update_success:
             return False
-        last = self.coordinator.data.last_full_refresh if self.coordinator.data else None
-        if last is None:
-            return False
-        return dt_util.now() - last.astimezone(dt_util.now().tzinfo) < (
-            self.coordinator.update_interval * 2
-            if self.coordinator.update_interval
-            else timedelta(minutes=15)
-        )
+        if self.coordinator.data is None:
+            return None
+        return True
