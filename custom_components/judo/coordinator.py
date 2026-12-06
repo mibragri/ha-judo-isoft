@@ -202,9 +202,11 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         # Read once; retried every cycle until the register answered.
         self._software_version: str | None = None
         self._installation_date: datetime | None = None
-        # Registers that gave a value, and empty answers in a row (_optional).
+        # Registers that answered (with a value, or with none where that is
+        # allowed), and empty answers in a row (see _optional).
         self._answered: set[str] = set()
         self._empty: dict[str, int] = {}
+        self._empty_this_cycle: set[str] = set()
         self._target_hardness: int | None = None
         self._salt_warning_days: int | None = None
         self._service_contact: str | None = None
@@ -293,9 +295,11 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
     ) -> T | None:
         """Read a value the cycle can do without; None when there is none.
 
-        A register that answered empty UNSUPPORTED_AFTER times in a row is not
-        read again. Auth and connection errors still end the cycle: the module
-        did not answer at all, and every remaining read would time out as well.
+        A register that answered empty UNSUPPORTED_AFTER times in a row, in
+        cycles that otherwise succeeded, is not read again: in a failing cycle
+        the module may answer everything empty (rate limit). Auth and
+        connection errors still end the cycle: the module did not answer at
+        all, and every remaining read would time out as well.
         """
         if self._empty.get(register, 0) >= UNSUPPORTED_AFTER:
             return None
@@ -304,12 +308,8 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         except (JudoApiAuthError, JudoApiConnectionError):
             raise
         except JudoApiEmptyError:
-            self._empty[register] = self._empty.get(register, 0) + 1
-            _LOGGER.debug(
-                "register %s answered empty (%d in a row)",
-                register,
-                self._empty[register],
-            )
+            self._empty_this_cycle.add(register)
+            _LOGGER.debug("register %s answered empty", register)
             return None
         except JudoApiError as err:
             _LOGGER.debug("no value from register %s: %s", register, err)
@@ -382,6 +382,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
 
     async def _async_update_data(self) -> JudoData:
         data = JudoData()
+        self._empty_this_cycle.clear()
         if self.commissioning_date is not None:
             data.days_in_service = days_in_service(
                 self.commissioning_date, dt_util.now().date()
@@ -409,6 +410,8 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
                 translation_key="update_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
+        for register in self._empty_this_cycle:
+            self._empty[register] = self._empty.get(register, 0) + 1
 
         data.software_version = self._software_version
         data.installation_date = self._installation_date
