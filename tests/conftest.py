@@ -1,8 +1,240 @@
-"""Shared fixtures for the JUDO tests."""
+"""Shared fixtures for the JUDO tests.
 
+No test talks to a real device or to myjudo.eu: FakeJudo and FakeCloud answer
+the HTTP requests through Home Assistant's aiohttp client mock. All values are
+made up.
+"""
+
+from collections.abc import Generator
+import re
+from typing import Any
+from unittest.mock import patch
+
+from aiohttp import ClientConnectionError
+from freezegun.api import FrozenDateTimeFactory
 import pytest
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+from pytest_homeassistant_custom_component.test_util.aiohttp import (
+    AiohttpClientMocker,
+    AiohttpClientMockResponse,
+)
+from yarl import URL
+
+from custom_components.judo.const import DOMAIN
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
+from homeassistant.core import HomeAssistant, State
+from homeassistant.helpers import entity_registry as er
+
+HOST = "192.0.2.10"  # documentation address (RFC 5737)
+DEVICE_NUMBER = "12345678"
+UNIQUE_ID = f"judo-{DEVICE_NUMBER}"
+CLOUD_USER = "user@example.com"
+CLOUD_PASSWORD = "cloud-secret"
+SCAN = 300
+
+
+def le(value: int, size: int = 4) -> str:
+    """Hex string of value as little-endian bytes."""
+    return value.to_bytes(size, "little").hex().upper()
+
+
+def default_registers() -> dict[str, str]:
+    """Made-up register contents of a plausible unit."""
+    return {
+        "FF00": "43",  # i-soft K
+        "0600": le(int(DEVICE_NUMBER)),
+        "0100": "000104",  # software 4.01
+        "0E00": "6553F100",  # 2023-11-14, big-endian timestamp
+        "5100": "0F00",  # 15 °dH
+        "5600": le(25000, 2) + le(120, 2),  # 25 kg, 120 days
+        "5700": "0E",  # 14 days
+        "5800": "FFFFFFFF",  # no service contact
+        "2800": le(100_000),  # 100 m³
+        "2900": le(80_000),  # 80 m³
+        "2500": "0503" + le(100, 2),  # 100 d 3 h 5 min
+    }
+
+
+class FakeJudo:
+    """Answers the connectivity module's REST API."""
+
+    def __init__(self, aioclient_mock: AiohttpClientMocker) -> None:
+        """Register the fake on the client mock."""
+        self.registers = default_registers()
+        self.status: dict[str, int] = {}
+        self.broken: set[str] = set()  # registers that raise a connection error
+        self.bodies: dict[str, str] = {}  # registers answering with a raw body
+        self.writes: list[str] = []
+        self.reads: list[str] = []
+        pattern = re.compile(rf"^http://{re.escape(HOST)}/api/rest/")
+        aioclient_mock.get(pattern, side_effect=self._handle)
+        aioclient_mock.post(pattern, side_effect=self._handle)
+
+    async def _handle(
+        self, method: str, url: URL, data: Any
+    ) -> AiohttpClientMockResponse:
+        register = url.path.rsplit("/", 1)[1]
+        (self.writes if method.upper() == "POST" else self.reads).append(register)
+        if register in self.broken:
+            return AiohttpClientMockResponse(
+                method, url, exc=ClientConnectionError("down")
+            )
+        if register in self.status:
+            return AiohttpClientMockResponse(
+                method, url, status=self.status[register]
+            )
+        if register in self.bodies:
+            return AiohttpClientMockResponse(method, url, text=self.bodies[register])
+        if method.upper() == "POST":
+            return AiohttpClientMockResponse(method, url, json={"data": ""})
+        return AiohttpClientMockResponse(
+            method, url, json={"data": self.registers.get(register, "")}
+        )
+
+
+def cloud_payload(
+    *,
+    flow: int = 120,
+    hardness: int = 20,
+    regenerations: int = 500,
+    regenerating: bool = False,
+    battery: int = 80,
+    maintenance_hours: int = 240,
+    mode: int = 0,
+    water_lock: int = 0,
+) -> dict[str, Any]:
+    """A myjudo.eu device-data answer with made-up values."""
+    i790 = "00" * 17 + le(flow, 2) + "00" * 8 + le(hardness, 1)
+    i791 = "00" + le(1 if regenerating else 0, 1) + "00" * 29 + le(regenerations, 2)
+    i792 = "00" + le(water_lock, 1) + "00" * 17 + le(mode, 1)
+    registers = {
+        "7": {"data": le(maintenance_hours, 2)},
+        "93": {"data": "000000" + le(battery, 1)},
+        "790": {"data": i790},
+        "791": {"data": i791},
+        "792": {"data": i792},
+    }
+    return {"status": "ok", "data": [{"data": [{"data": registers}]}]}
+
+
+class FakeCloud:
+    """Answers myjudo.eu."""
+
+    def __init__(self, aioclient_mock: AiohttpClientMocker) -> None:
+        """Register the fake on the client mock."""
+        self.payload: Any = cloud_payload()
+        self.login_answer: Any = {"status": "ok", "token": "tok-1"}
+        self.login_status = 200
+        self.data_status = 200
+        self.data_body: str | None = None  # raw body instead of payload
+        self.expire_next = False  # answer the next data request with "login failed"
+        self.down = False
+        self.logins = 0
+        self.urls: list[URL] = []
+        aioclient_mock.get(
+            re.compile(r"^https://www\.myjudo\.eu/interface/"), side_effect=self._handle
+        )
+
+    async def _handle(
+        self, method: str, url: URL, data: Any
+    ) -> AiohttpClientMockResponse:
+        self.urls.append(url)
+        if self.down:
+            return AiohttpClientMockResponse(
+                method, url, exc=ClientConnectionError("down")
+            )
+        if url.query.get("command") == "login":
+            self.logins += 1
+            return AiohttpClientMockResponse(
+                method, url, status=self.login_status, json=self.login_answer
+            )
+        if self.expire_next:
+            self.expire_next = False
+            return AiohttpClientMockResponse(
+                method, url, json={"status": "error", "data": "login failed"}
+            )
+        if self.data_body is not None:
+            return AiohttpClientMockResponse(method, url, text=self.data_body)
+        return AiohttpClientMockResponse(
+            method, url, status=self.data_status, json=self.payload
+        )
 
 
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
     """Let Home Assistant load the integration from custom_components/."""
+
+
+@pytest.fixture(autouse=True)
+def no_rate_limit_wait() -> Generator[None]:
+    """Do not wait the module's rate-limit gap in tests."""
+    with patch("custom_components.judo.api.MIN_API_GAP", 0):
+        yield
+
+
+@pytest.fixture
+def judo(aioclient_mock: AiohttpClientMocker) -> FakeJudo:
+    """The fake connectivity module."""
+    return FakeJudo(aioclient_mock)
+
+
+@pytest.fixture
+def cloud(aioclient_mock: AiohttpClientMocker) -> FakeCloud:
+    """The fake cloud relay."""
+    return FakeCloud(aioclient_mock)
+
+
+def make_entry(
+    *,
+    cloud: bool = False,
+    data: dict[str, Any] | None = None,
+    options: dict[str, Any] | None = None,
+    **kwargs: Any,
+) -> MockConfigEntry:
+    """A config entry like the config flow creates it."""
+    entry_data = {CONF_HOST: HOST, CONF_USERNAME: "admin", CONF_PASSWORD: "pw"}
+    if cloud:
+        entry_data |= {"cloud_user": CLOUD_USER, "cloud_password": CLOUD_PASSWORD}
+    entry_data |= data or {}
+    kwargs.setdefault("unique_id", UNIQUE_ID)
+    kwargs.setdefault("title", f"JUDO i-soft K ({DEVICE_NUMBER})")
+    return MockConfigEntry(
+        domain=DOMAIN, data=entry_data, options=options or {}, **kwargs
+    )
+
+
+async def setup_entry(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Add and set up the entry, including the background first refresh."""
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def next_cycle(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    """Let one scan interval pass and the refresh run."""
+    freezer.tick(SCAN)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+def entity_id(
+    hass: HomeAssistant, entry: MockConfigEntry, platform: str, key: str
+) -> str:
+    """The entity id of one of the entry's entities."""
+    eid = er.async_get(hass).async_get_entity_id(
+        platform, DOMAIN, f"{entry.entry_id}_{key}"
+    )
+    assert eid is not None, key
+    return eid
+
+
+def state(
+    hass: HomeAssistant, entry: MockConfigEntry, platform: str, key: str
+) -> State:
+    """The state of one of the entry's entities."""
+    current = hass.states.get(entity_id(hass, entry, platform, key))
+    assert current is not None, key
+    return current

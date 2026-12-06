@@ -167,19 +167,18 @@ class JudoApi:
             "range_days": int.from_bytes(bytes.fromhex(data[4:8]), "little"),
         }
 
-    async def get_total_water(self) -> float:
+    async def get_total_water_l(self) -> int:
+        """Total water counter in litres."""
         data = await self._request("GET", REG_TOTAL_WATER)
-        # 4 LE bytes counting litres (not millilitres); /1e3 to get m³.
+        # 4 LE bytes counting litres (not millilitres).
         # Confirmed against OStrama/judo_rest_api's PARAMS_QBM_H (divider=1000)
-        # and cross-checked against real consumption via the JU-Control app CSV export.
-        return self._hex_le_int(data) / 1_000
+        # and cross-checked against the vendor app's m³ figure.
+        return self._hex_le_int(data)
 
-    async def get_soft_water(self) -> float:
+    async def get_soft_water_l(self) -> int:
+        """Soft water counter in litres (same format as the total counter)."""
         data = await self._request("GET", REG_SOFT_WATER)
-        # 4 LE bytes counting litres (not millilitres); /1e3 to get m³.
-        # Confirmed against OStrama/judo_rest_api's PARAMS_QBM_H (divider=1000)
-        # and cross-checked against real consumption via the JU-Control app CSV export.
-        return self._hex_le_int(data) / 1_000
+        return self._hex_le_int(data)
 
     async def get_operating_time(self) -> dict[str, int]:
         data = await self._request("GET", REG_OPERATING_HOURS)
