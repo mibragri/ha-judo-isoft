@@ -49,8 +49,10 @@ Entity ids depend on your device's name; look them up under *Settings → Device
 
 ## How it works
 
-- A single **`DataUpdateCoordinator`** fetches every value **every 5 minutes**; entities read from a shared in-memory snapshot. The optional cloud values are fetched in the same cycle.
-- **API throttling**: the connectivity module silently drops back-to-back requests. The integration serializes calls and enforces an **11 s minimum gap** between them, also across the setup dialogs, so a full cycle takes about two minutes. When Home Assistant starts, the entities appear at once and fill in while the first cycle runs.
+- A single **`DataUpdateCoordinator`** fetches the values **every 5 minutes**; entities read from a shared in-memory snapshot. The optional cloud values are fetched in the same cycle.
+- **Few requests per cycle**: every cycle reads the salt range and the two water counters. The settings (target hardness, salt warning threshold, service contact) change only when someone edits them on the unit; they are read at start, after an action, and then once an hour. Model, software version and installation date are read until the module has answered them once. *Operating time* is read only while its sensor is enabled. A register that answers empty three times in a row is taken as unsupported by your model and not read again until the integration is reloaded.
+- **API throttling**: the connectivity module silently drops back-to-back requests. The integration serializes calls and enforces an **11 s minimum gap** between them, also across the setup dialogs, so a usual cycle takes about half a minute and the first one up to two minutes. When Home Assistant starts, the entities appear at once and fill in while the first cycle runs.
+- **Start regeneration** fetches only the cloud values right afterwards (status and regeneration count, if the cloud is configured): no local value shows a started regeneration.
 - **HTTP only**: firmware V2023+ permanently redirects HTTPS to the HTTP root.
 - **Plausibility filters** for fields that ship junk on some models (e.g. installation date on i-soft K).
 - **Counters are checked before they are published.** Total water, soft water and regenerations feed Home Assistant's long-term statistics, where one bad read would add the whole meter reading. A reading is accepted when it lies between the last accepted value and what the counter can have gained since the last successful read (6 m³/h for water, at most one day's worth at once). 0 and the all-ones value of the register (e.g. 4294967295) are what a failed read returns and are never published. A larger jump is published when the next reading confirms it; a lower reading only when it has been stable for an hour over at least six consecutive readings, because a counter practically never goes back. A jump or drop is not counted as consumption. After a fresh installation the counters appear after the second cycle (about five minutes), because the first reading has nothing to be checked against.
@@ -92,11 +94,11 @@ Entity ids depend on your device's name; look them up under *Settings → Device
 
 | Option | Description |
 |---|---|
-| **Commissioning date** | The date your unit was installed. The *Installation date* sensor then shows it, and a *Days in service* sensor counts from it. Clear the field to remove it. |
+| **Commissioning date** | The date your unit was installed. The *Installation date* sensor then shows it (it is enabled again if the integration had disabled it for lack of a date; a sensor you disabled yourself stays disabled), and a *Days in service* sensor counts from it. Clear the field to remove it. |
 
 **Changing the connection:** if the module's IP changes (DHCP rotation) or you change a password, use the integration's **Reconfigure** option — no need to delete and re-add. Password fields stay empty there; leave them blank to keep the stored passwords. If the address now answers with a different unit, Reconfigure refuses it; add that unit as a new device instead.
 
-**Rejected credentials:** when the module answers with *401 Unauthorized*, Home Assistant asks you to sign in again (*Settings → Devices & services*, "Reconfigure required"). When myjudo.eu rejects the cloud credentials, a repair issue appears under *Settings → System → Repairs*; the local values keep working, and the issue disappears once working credentials are entered via Reconfigure.
+**Rejected credentials:** when the module answers with *401 Unauthorized*, Home Assistant asks you to sign in again (*Settings → Devices & services*, "Reconfigure required"). That dialog asks for and checks only the module's username and password, so it works while myjudo.eu is unreachable. When myjudo.eu rejects the cloud credentials, a repair issue appears under *Settings → System → Repairs*; the local values keep working, and myjudo.eu is not asked again until you enter working credentials via Reconfigure (or reload the integration), which also clears the issue.
 
 ### Optional: cloud relay (myjudo.eu)
 
@@ -123,6 +125,7 @@ Long-term statistics of the removed entities stay in the recorder database until
 - **All entities unavailable, *Connected* is off:** the module does not answer. Check that its IP address has not changed (DHCP) and use **Reconfigure** if it has. Opening the module's web interface at the same time can trip its rate limit; close it and wait one cycle.
 - **Module unreachable when Home Assistant starts:** the integration loads anyway; *Connected* shows off and the other entities are unavailable until the module answers. Buttons and the vacation switch stay usable and report an error if the module does not answer.
 - **Cloud sensors unavailable:** myjudo.eu did not answer in the last cycle, or rejected the credentials (see *Repairs*). Local sensors are not affected.
+- **Status unknown:** the cloud answered without the values the status is derived from (regeneration and operating mode), so nothing is known about the valve.
 - **Diagnostics:** *Settings → Devices & services → JUDO →* three-dot menu → **Download diagnostics**. Addresses, credentials, the device number and the service contact are removed from the file; please attach it to bug reports.
 - **Debug logging:** add `custom_components.judo: debug` under `logger: logs:` in `configuration.yaml`.
 
