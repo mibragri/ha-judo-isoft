@@ -7,7 +7,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 
-from .conftest import FakeJudo, make_entry, setup_entry, state
+from .conftest import FakeJudo, entity_id, make_entry, setup_entry, state
 
 
 async def test_setting_the_date_reloads_with_days_in_service(
@@ -61,3 +61,40 @@ async def test_unchanged_options_do_not_reload(
     )
     await hass.async_block_till_done(wait_background_tasks=True)
     assert entry.runtime_data is coordinator
+
+
+async def _set_date(hass: HomeAssistant, entry_id: str, date: str) -> None:
+    """Enter a commissioning date in the options and wait for the reload."""
+    result = await hass.config_entries.options.async_init(entry_id)
+    await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_COMMISSIONING_DATE: date}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_a_later_date_enables_the_installation_date(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """The sensor disabled for lack of a date shows the date once it is set (J3-2)."""
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    eid = entity_id(hass, entry, "sensor", "installation_date")
+    ent_reg = er.async_get(hass)
+    assert ent_reg.async_get(eid).disabled_by is er.RegistryEntryDisabler.INTEGRATION
+    await _set_date(hass, entry.entry_id, "2025-01-01")
+    assert ent_reg.async_get(eid).disabled_by is None
+    assert state(hass, entry, "sensor", "installation_date").state == "2025-01-01"
+
+
+async def test_a_later_date_leaves_a_sensor_the_user_disabled(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """Only the integration's own default is undone, never the user's choice (J3-2)."""
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    eid = entity_id(hass, entry, "sensor", "installation_date")
+    ent_reg = er.async_get(hass)
+    ent_reg.async_update_entity(eid, disabled_by=er.RegistryEntryDisabler.USER)
+    await _set_date(hass, entry.entry_id, "2025-01-01")
+    assert ent_reg.async_get(eid).disabled_by is er.RegistryEntryDisabler.USER
+    assert hass.states.get(eid) is None
