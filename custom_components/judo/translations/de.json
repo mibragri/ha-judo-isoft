@@ -44,34 +44,83 @@
   },
   "entity": {
     "sensor": {
-      "target_hardness": { "name": "Wunschwasserhärte" },
-      "salt_storage_mass": { "name": "Salzbehälter-Kapazität" },
-      "salt_range": { "name": "Salzreichweite" },
-      "salt_warning_threshold": { "name": "Salz-Warnschwelle" },
-      "total_water": { "name": "Gesamtwassermenge" },
-      "soft_water": { "name": "Weichwassermenge" },
-      "operating_time": { "name": "Betriebszeit" },
-      "daily_water": { "name": "Tagesverbrauch" },
-      "installation_date": { "name": "Inbetriebnahmedatum" },
-      "days_in_service": { "name": "Tage in Betrieb" },
-      "service_contact": { "name": "Service-Kontakt" },
-      "live_flow": { "name": "Aktueller Durchfluss" },
-      "input_hardness": { "name": "Eingangshärte" },
-      "regeneration_count": { "name": "Regenerationen" },
-      "battery_backup": { "name": "Notstrommodul" },
-      "days_until_maintenance": { "name": "Tage bis Wartung" },
-      "status": { "name": "Status" }
+      "target_hardness": {
+        "name": "Wunschwasserhärte"
+      },
+      "salt_storage_mass": {
+        "name": "Salzbehälter-Kapazität"
+      },
+      "salt_range": {
+        "name": "Salzreichweite"
+      },
+      "salt_warning_threshold": {
+        "name": "Salz-Warnschwelle"
+      },
+      "total_water": {
+        "name": "Gesamtwassermenge"
+      },
+      "soft_water": {
+        "name": "Weichwassermenge"
+      },
+      "operating_time": {
+        "name": "Betriebszeit"
+      },
+      "daily_water": {
+        "name": "Tagesverbrauch"
+      },
+      "installation_date": {
+        "name": "Inbetriebnahmedatum"
+      },
+      "days_in_service": {
+        "name": "Tage in Betrieb"
+      },
+      "service_contact": {
+        "name": "Service-Kontakt"
+      },
+      "live_flow": {
+        "name": "Aktueller Durchfluss"
+      },
+      "input_hardness": {
+        "name": "Eingangshärte"
+      },
+      "regeneration_count": {
+        "name": "Regenerationen"
+      },
+      "battery_backup": {
+        "name": "Notstrommodul"
+      },
+      "days_until_maintenance": {
+        "name": "Tage bis Wartung"
+      },
+      "status": {
+        "name": "Status"
+      }
     },
     "binary_sensor": {
-      "connectivity": { "name": "Verbunden" }
+      "connectivity": {
+        "name": "Verbunden"
+      }
     },
     "button": {
-      "regeneration": { "name": "Regeneration starten" },
-      "leakage_close": { "name": "Leckageschutz aktivieren" },
-      "leakage_open": { "name": "Leckageschutz deaktivieren" }
+      "regeneration": {
+        "name": "Regeneration starten"
+      },
+      "leakage_close": {
+        "name": "Leckageschutz aktivieren"
+      },
+      "leakage_open": {
+        "name": "Leckageschutz deaktivieren"
+      }
     },
     "switch": {
-      "vacation_mode": { "name": "Urlaubsmodus" }
+      "vacation_mode": {
+        "name": "Urlaubsmodus"
+      }
+    }
+  },
+  "exceptions": {
+    "write_failed": {
+      "message": "Schreiben auf das Modul fehlgeschlagen: {error}"
     }
   }
 }

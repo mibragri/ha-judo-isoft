@@ -1,19 +1,13 @@
 """Button entities (stateless actions)."""
 from __future__ import annotations
 
-import logging
-
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api import JudoApiError
 from .const import DOMAIN
-from .coordinator import JudoCoordinator
-
-_LOGGER = logging.getLogger(__name__)
-
+from .coordinator import JudoCoordinator, async_write
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -47,11 +41,7 @@ class JudoRegenerationButton(_JudoButton):
         super().__init__(coordinator, entry_id, "regeneration")
 
     async def async_press(self) -> None:
-        try:
-            await self._coordinator.api.start_regeneration()
-        except JudoApiError as err:
-            _LOGGER.error("start regeneration failed: %s", err)
-            return
+        await async_write(self._coordinator.api.start_regeneration())
         await self._coordinator.async_request_refresh()
 
 
@@ -65,10 +55,7 @@ class JudoLeakageCloseButton(_JudoButton):
         super().__init__(coordinator, entry_id, "leakage_close")
 
     async def async_press(self) -> None:
-        try:
-            await self._coordinator.api.close_leakage_valve()
-        except JudoApiError as err:
-            _LOGGER.error("close leakage valve failed: %s", err)
+        await async_write(self._coordinator.api.close_leakage_valve())
 
 
 class JudoLeakageOpenButton(_JudoButton):
@@ -81,7 +68,4 @@ class JudoLeakageOpenButton(_JudoButton):
         super().__init__(coordinator, entry_id, "leakage_open")
 
     async def async_press(self) -> None:
-        try:
-            await self._coordinator.api.open_leakage_valve()
-        except JudoApiError as err:
-            _LOGGER.error("open leakage valve failed: %s", err)
+        await async_write(self._coordinator.api.open_leakage_valve())

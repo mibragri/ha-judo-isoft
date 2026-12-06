@@ -6,7 +6,10 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from collections.abc import Awaitable
+
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
@@ -66,6 +69,18 @@ class JudoData:
     status_text: str | None = None
     # Raw debug values exposed as attributes on the status sensor.
     cloud_status_attrs: dict[str, Any] | None = None
+
+
+async def async_write(action: Awaitable[None]) -> None:
+    """Run a write on the module; a failure is reported to the user."""
+    try:
+        await action
+    except JudoApiError as err:
+        raise HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="write_failed",
+            translation_placeholders={"error": str(err)},
+        ) from err
 
 
 def day_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
