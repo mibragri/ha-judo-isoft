@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import logging
+import time
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -21,6 +22,7 @@ from .api import (
     JudoApi,
     JudoApiAuthError,
     JudoApiConnectionError,
+    JudoApiEmptyError,
     JudoApiError,
     Throttle,
 )
@@ -51,6 +53,13 @@ REGENERATIONS_WIDTH = 2
 # The counters are written at most this often (and on unload and stop); an
 # older time of the last read only widens the plausibility window.
 LEDGER_SAVE_DELAY_S = 900
+# Settings (target hardness, salt warning, service contact) change only when
+# someone edits them on the unit: read on the first cycle, after a write, and
+# then at most this often.
+SETTINGS_INTERVAL_S = 3600
+# A register the cycle can do without that answers empty this many times in a
+# row is taken as unsupported by the model and not read again until reload.
+UNSUPPORTED_AFTER = 3
 DATA_THROTTLES = f"{DOMAIN}_throttles"
 
 type JudoConfigEntry = ConfigEntry[JudoCoordinator]
@@ -105,18 +114,6 @@ def async_get_api(hass: HomeAssistant, data: Mapping[str, Any]) -> JudoApi:
         session=async_get_clientsession(hass),
         throttle=throttle,
     )
-
-
-async def async_write(action: Awaitable[None]) -> None:
-    """Run a write on the module; a failure is reported to the user."""
-    try:
-        await action
-    except JudoApiError as err:
-        raise HomeAssistantError(
-            translation_domain=DOMAIN,
-            translation_key="write_failed",
-            translation_placeholders={"error": str(err)},
-        ) from err
 
 
 def device_number(entry: ConfigEntry) -> str:
@@ -192,8 +189,14 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         # Read once; retried every cycle until the register answered.
         self._software_version: str | None = None
         self._installation_date: datetime | None = None
-        # Registers that gave a value (see _optional).
+        # Registers that gave a value, and empty answers in a row (_optional).
         self._answered: set[str] = set()
+        self._empty: dict[str, int] = {}
+        self._target_hardness: int | None = None
+        self._salt_warning_days: int | None = None
+        self._service_contact: str | None = None
+        # When the settings were read (monotonic seconds); None: read next cycle.
+        self._settings_read_at: float | None = None
         self._store = day_store(hass, config_entry.entry_id)
         self._ledger: Ledger | None = None
         self._save_scheduled = False
@@ -272,16 +275,28 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
     ) -> T | None:
         """Read a value the cycle can do without; None when there is none.
 
-        Auth and connection errors still end the cycle: the module did not
-        answer at all, and every remaining read would time out as well.
+        A register that answered empty UNSUPPORTED_AFTER times in a row is not
+        read again. Auth and connection errors still end the cycle: the module
+        did not answer at all, and every remaining read would time out as well.
         """
+        if self._empty.get(register, 0) >= UNSUPPORTED_AFTER:
+            return None
         try:
             value = await read()
         except (JudoApiAuthError, JudoApiConnectionError):
             raise
+        except JudoApiEmptyError:
+            self._empty[register] = self._empty.get(register, 0) + 1
+            _LOGGER.debug(
+                "register %s answered empty (%d in a row)",
+                register,
+                self._empty[register],
+            )
+            return None
         except JudoApiError as err:
             _LOGGER.debug("no value from register %s: %s", register, err)
             return None
+        self._empty.pop(register, None)
         self._answered.add(register)
         return value
 
@@ -314,6 +329,39 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
                 REG_INSTALLATION_DATE, self.api.get_installation_date
             )
 
+    async def _load_settings(self) -> None:
+        """Read the settings when they are due (see SETTINGS_INTERVAL_S)."""
+        now = time.monotonic()
+        if (
+            self._settings_read_at is not None
+            and now - self._settings_read_at < SETTINGS_INTERVAL_S
+        ):
+            return
+        self._target_hardness = await self.api.get_target_hardness()
+        self._salt_warning_days = await self._optional(
+            REG_SALT_WARNING_DAYS, self.api.get_salt_warning_days
+        )
+        self._service_contact = await self._optional(
+            REG_SERVICE_CONTACT, self.api.get_service_contact
+        )
+        self._settings_read_at = now
+
+    async def async_write(self, action: Awaitable[None]) -> None:
+        """Run a write on the module; a failure is reported to the user.
+
+        The next cycle reads the settings again.
+        """
+        try:
+            await action
+        except JudoApiError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="write_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
+        finally:
+            self._settings_read_at = None
+
     async def _async_update_data(self) -> JudoData:
         data = JudoData(commissioning_date=self.commissioning_date)
         if self.commissioning_date is not None:
@@ -322,18 +370,15 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
             )
         try:
             await self._load_static()
-            data.target_hardness = await self.api.get_target_hardness()
+            await self._load_settings()
             salt = await self.api.get_salt()
-            data.salt_warning_days = await self._optional(
-                REG_SALT_WARNING_DAYS, self.api.get_salt_warning_days
-            )
-            data.service_contact = await self._optional(
-                REG_SERVICE_CONTACT, self.api.get_service_contact
-            )
             total_l = await self.api.get_total_water_l()
             soft_l = await self.api.get_soft_water_l()
-            operating = await self._optional(
-                REG_OPERATING_HOURS, self.api.get_operating_time
+            operating = (
+                await self._optional(REG_OPERATING_HOURS, self.api.get_operating_time)
+                # Nobody sees the value while its sensor is disabled.
+                if "operating_time" in self.async_contexts()
+                else None
             )
         except JudoApiAuthError as err:
             # Starts the reauthentication flow.
@@ -349,6 +394,9 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
 
         data.software_version = self._software_version
         data.installation_date = self._installation_date
+        data.target_hardness = self._target_hardness
+        data.salt_warning_days = self._salt_warning_days
+        data.service_contact = self._service_contact
         data.salt_storage_mass_kg = salt["storage_mass_g"] / 1000
         data.salt_range_days = salt["range_days"]
         if operating is not None:

@@ -16,6 +16,8 @@ class JudoEntity(CoordinatorEntity[JudoCoordinator]):
 
     def __init__(self, coordinator: JudoCoordinator, key: str) -> None:
         """Initialize the entity."""
-        super().__init__(coordinator)
+        # The key tells the coordinator which values are wanted: entities
+        # that are disabled never subscribe.
+        super().__init__(coordinator, context=key)
         self._attr_unique_id = f"{coordinator.config_entry.entry_id}_{key}"
         self._attr_device_info = coordinator.device_info

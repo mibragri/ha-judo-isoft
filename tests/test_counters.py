@@ -323,7 +323,7 @@ async def test_a_refresh_outliving_the_entry_writes_nothing(
     entry = make_entry()
     await setup_counted(hass, entry, freezer)
     key = day_store(hass, entry.entry_id).key
-    judo.hold["2500"] = asyncio.Event()
+    judo.hold["2900"] = asyncio.Event()
     reads = len(judo.reads)
     press = hass.async_create_task(
         hass.services.async_call(
@@ -335,10 +335,10 @@ async def test_a_refresh_outliving_the_entry_writes_nothing(
     )
     for _ in range(100):
         await asyncio.sleep(0)
-    assert judo.reads[reads:][-1:] == ["2500"]  # the refresh waits here
+    assert judo.reads[reads:][-1:] == ["2900"]  # the refresh waits here
     await hass.config_entries.async_remove(entry.entry_id)
     assert key not in hass_storage
-    judo.hold["2500"].set()
+    judo.hold["2900"].set()
     await press
     freezer.tick(LEDGER_SAVE_DELAY_S + 1)
     async_fire_time_changed(hass)

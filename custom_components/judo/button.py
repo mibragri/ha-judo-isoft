@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .api import JudoApi
-from .coordinator import JudoConfigEntry, JudoCoordinator, async_write
+from .coordinator import JudoConfigEntry, JudoCoordinator
 from .entity import JudoEntity
 
 # Writes go one at a time; the module serializes them anyway.
@@ -79,6 +79,8 @@ class JudoButton(JudoEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Send the action to the module."""
-        await async_write(self.entity_description.press_fn(self.coordinator.api))
+        await self.coordinator.async_write(
+            self.entity_description.press_fn(self.coordinator.api)
+        )
         if self.entity_description.refresh:
             await self.coordinator.async_request_refresh()
