@@ -1,5 +1,4 @@
 """Constants for the JUDO integration."""
-from __future__ import annotations
 
 DOMAIN = "judo"
 DEFAULT_USERNAME = "admin"
@@ -19,7 +18,7 @@ MAX_REGENERATIONS_PER_S = 1 / 600
 # regeneration count). Disabled unless the user provides credentials.
 CONF_CLOUD_USER = "cloud_user"
 CONF_CLOUD_PASSWORD = "cloud_password"
-# Optional: the real commissioning date, because the device's own date is not reliable.
+# Option: the real commissioning date, because the device's own date is not reliable.
 CONF_COMMISSIONING_DATE = "commissioning_date"
 CLOUD_BASE_URL = "https://www.myjudo.eu"
 # States of the cloud status sensor (see cloud._parse_state).
@@ -35,10 +34,6 @@ REG_TARGET_HARDNESS = "5100"
 REG_SALT_LEVEL = "5600"
 REG_TOTAL_WATER = "2800"
 REG_SOFT_WATER = "2900"
-REG_DAILY_STATS = "FB00"
-REG_WEEKLY_STATS = "FC00"
-REG_MONTHLY_STATS = "FD00"
-REG_YEARLY_STATS = "FE00"
 
 REG_REGENERATION_START = "350000"
 REG_LEAKAGE_CLOSE = "3C00"  # close valve = leakage protection active

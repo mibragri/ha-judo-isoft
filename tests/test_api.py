@@ -157,3 +157,12 @@ async def test_requests_keep_the_rate_limit_gap(
         sleep.assert_not_called()
         await api.get_soft_water_l()
     assert 10 < sleep.call_args.args[0] <= 11
+
+
+async def test_requests_carry_basic_auth(
+    hass: HomeAssistant, judo: FakeJudo, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """The module's username and password go in a Basic auth header."""
+    await JudoApi(HOST, "admin", "pässword", async_get_clientsession(hass)).get_total_water_l()
+    headers = aioclient_mock.mock_calls[-1][3]
+    assert headers == {"Authorization": "Basic YWRtaW46cORzc3dvcmQ="}

@@ -1,18 +1,17 @@
 """HTTP client for the JUDO connectivity module."""
 
 import asyncio
+import base64
 from collections.abc import Callable
 from datetime import UTC, datetime
 import logging
 import time
-from typing import Any
 
 import aiohttp
 
 from .const import (
     DEVICE_TYPES,
     MIN_API_GAP,
-    REG_DAILY_STATS,
     REG_DEVICE_NUMBER,
     REG_DEVICE_TYPE,
     REG_INSTALLATION_DATE,
@@ -143,7 +142,8 @@ class JudoApi:
     ) -> None:
         """Initialize the client."""
         self._base_url = f"http://{host}/api/rest"
-        self._auth = aiohttp.BasicAuth(username, password)
+        credentials = base64.b64encode(f"{username}:{password}".encode("latin1")).decode()
+        self._headers = {"Authorization": f"Basic {credentials}"}
         self._session = session
         self._throttle = throttle or Throttle()
 
@@ -162,7 +162,7 @@ class JudoApi:
                 async with (
                     asyncio.timeout(REQUEST_TIMEOUT),
                     self._session.request(
-                        method, url, auth=self._auth, allow_redirects=False
+                        method, url, headers=self._headers, allow_redirects=False
                     ) as resp,
                 ):
                     if resp.status == 401:
@@ -246,30 +246,6 @@ class JudoApi:
         """Operating time as minutes, hours and days."""
         return await self._read(REG_OPERATING_HOURS, _operating_time)
 
-    async def get_daily_stats(self, day: datetime | None = None) -> dict[str, Any]:
-        """Return liters per 3-hour slot for the given day (default: today).
-
-        Layout returned by the firmware: 8 × uint32 big-endian, one value per
-        3-hour slot (00-03, 03-06, … 21-24). The endpoint encodes the year
-        big-endian (DDMMYYYY).
-        """
-        d = day or datetime.now()
-        # Endpoint: FB00 + DD + MM + YYYY (year big-endian)
-        endpoint = f"{REG_DAILY_STATS}{d.day:02X}{d.month:02X}{d.year:04X}"
-        data = await self._request("GET", endpoint, expect_data=False)
-        if not data:
-            return {"slots": [], "total": 0}
-        slots: list[int] = []
-        total = 0
-        for i in range(0, len(data), 8):
-            chunk = data[i : i + 8]
-            if len(chunk) < 8:
-                break
-            v = int.from_bytes(bytes.fromhex(chunk), "big")
-            slots.append(v)
-            total += v
-        return {"slots": slots, "total": total}
-
     async def get_salt_warning_days(self) -> int:
         """Salt warning threshold in days."""
         return await self._read(REG_SALT_WARNING_DAYS, _first_byte)
@@ -297,18 +273,4 @@ class JudoApi:
     async def set_vacation_mode(self, enabled: bool) -> None:
         """Switch vacation mode on or off."""
         register = REG_VACATION_MODE_ON if enabled else REG_VACATION_MODE_OFF
-        await self._request("POST", register, expect_data=False)
-
-    async def set_target_hardness(self, dh: int) -> None:
-        """Set the target hardness (1-25 °dH)."""
-        if not 1 <= dh <= 25:
-            raise ValueError("target hardness must be between 1 and 25 °dH")
-        register = f"3000{dh:02X}00"
-        await self._request("POST", register, expect_data=False)
-
-    async def set_salt_warning_days(self, days: int) -> None:
-        """Set the salt warning threshold (1-99 days)."""
-        if not 1 <= days <= 99:
-            raise ValueError("salt warning threshold must be between 1 and 99 days")
-        register = f"5700{days:02X}"
         await self._request("POST", register, expect_data=False)
