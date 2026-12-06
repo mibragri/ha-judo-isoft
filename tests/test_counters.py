@@ -1,17 +1,20 @@
 """Counters that feed statistics publish only plausible readings (J1, J2, C1, M1, M2)."""
 
+import asyncio
 from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
+    async_fire_time_changed,
     mock_restore_cache_with_extra_data,
 )
 
 from custom_components.judo.coordinator import LEDGER_SAVE_DELAY_S, day_store
 from custom_components.judo.daily import DROP_CONFIRM_READS, DROP_CONFIRM_S
-from homeassistant.const import STATE_UNKNOWN
+from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN, SERVICE_PRESS
+from homeassistant.const import ATTR_ENTITY_ID, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 
@@ -20,6 +23,7 @@ from .conftest import (
     FakeCloud,
     FakeJudo,
     cloud_payload,
+    entity_id,
     le,
     make_entry,
     next_cycle,
@@ -307,3 +311,36 @@ async def test_counters_are_saved_in_batches_and_on_unload(
     assert hass_storage[key]["data"]["counters"]["total"]["at"] == saved
     await hass.config_entries.async_unload(entry.entry_id)
     assert hass_storage[key]["data"]["last_l"] == 100_020
+
+
+async def test_a_refresh_outliving_the_entry_writes_nothing(
+    hass: HomeAssistant,
+    judo: FakeJudo,
+    hass_storage: dict,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A button's refresh still running at removal does not bring the file back (J3-5)."""
+    entry = make_entry()
+    await setup_counted(hass, entry, freezer)
+    key = day_store(hass, entry.entry_id).key
+    judo.hold["2500"] = asyncio.Event()
+    reads = len(judo.reads)
+    press = hass.async_create_task(
+        hass.services.async_call(
+            BUTTON_DOMAIN,
+            SERVICE_PRESS,
+            {ATTR_ENTITY_ID: entity_id(hass, entry, "button", "regeneration")},
+            blocking=True,
+        )
+    )
+    for _ in range(100):
+        await asyncio.sleep(0)
+    assert judo.reads[reads:][-1:] == ["2500"]  # the refresh waits here
+    await hass.config_entries.async_remove(entry.entry_id)
+    assert key not in hass_storage
+    judo.hold["2500"].set()
+    await press
+    freezer.tick(LEDGER_SAVE_DELAY_S + 1)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert key not in hass_storage

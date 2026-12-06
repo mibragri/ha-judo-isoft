@@ -197,6 +197,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         self._store = day_store(hass, config_entry.entry_id)
         self._ledger: Ledger | None = None
         self._save_scheduled = False
+        self._closed = False
         # Counter values the sensors had before the restart (see seed_counter).
         self._seeds: dict[str, Counter] = {}
         self._cloud_rejected = False
@@ -241,7 +242,14 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         return self._ledger
 
     def _save_ledger(self, ledger: Ledger) -> None:
-        """Schedule a write; the ledger changes every cycle (time of the read)."""
+        """Schedule a write; the ledger changes every cycle (time of the read).
+
+        Nothing is written once the entry is unloaded: a refresh that outlives
+        it (an action's) would overwrite the newer counters of a reload, or
+        bring back the file of a removed entry.
+        """
+        if self._closed:
+            return
         self._ledger = ledger
         if not self._save_scheduled:
             self._save_scheduled = True
@@ -254,7 +262,8 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         return self._ledger.as_stored()
 
     async def async_flush(self) -> None:
-        """Write the latest counters now (unload)."""
+        """Write the latest counters now, and nothing after that (unload)."""
+        self._closed = True
         if self._ledger is not None:
             await self._store.async_save(self._ledger_data())
 
