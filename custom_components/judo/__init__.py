@@ -12,12 +12,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .api import JudoApiAuthError, JudoApiError
 from .cloud import JudoCloud
 from .commissioning import parse_date
-from .const import (
-    CONF_CLOUD_PASSWORD,
-    CONF_CLOUD_USER,
-    CONF_COMMISSIONING_DATE,
-    DOMAIN,
-)
+from .const import CONF_CLOUD_PASSWORD, CONF_CLOUD_USER, CONF_COMMISSIONING_DATE, DOMAIN
 from .coordinator import (
     JudoConfigEntry,
     JudoCoordinator,

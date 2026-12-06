@@ -2,7 +2,6 @@
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
 
 from freezegun.api import FrozenDateTimeFactory
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -14,13 +13,7 @@ from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
-from .conftest import (
-    DEVICE_NUMBER,
-    FakeJudo,
-    make_entry,
-    next_cycle,
-    setup_entry,
-)
+from .conftest import DEVICE_NUMBER, FakeJudo, make_entry, next_cycle, setup_entry
 
 LEGACY = (DOMAIN, "judo")
 KEYS = ("total_water", "daily_water", "connectivity")

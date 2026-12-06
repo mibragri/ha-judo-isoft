@@ -194,7 +194,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         if self._ledger is None:
             try:
                 stored = await self._store.async_load()
-            except Exception:  # noqa: BLE001 - an unreadable file must not take every sensor down
+            except Exception:  # an unreadable file must not take every sensor down
                 _LOGGER.warning(
                     "stored counters could not be loaded, starting over", exc_info=True
                 )

@@ -5,9 +5,7 @@ import logging
 import re
 
 import pytest
-from pytest_homeassistant_custom_component.test_util.aiohttp import (
-    AiohttpClientMocker,
-)
+from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 from yarl import URL
 
 from custom_components.judo import cloud as cloud_module
@@ -92,13 +90,13 @@ async def test_credentials_are_sent_as_encoded_params(
 
 
 def test_fixed_query_parts_stay_as_the_backend_expects() -> None:
-    """aiohttp extends the fixed query with the params; the fixed part is unchanged."""
-    url = URL(cloud_module._DEVICE_DATA_URL).extend_query({"token": "t&1"})
+    """Aiohttp extends the fixed query with the params; the fixed part is unchanged."""
+    url = URL(cloud_module.DEVICE_DATA_URL).extend_query({"token": "t&1"})
     assert str(url) == (
         "https://www.myjudo.eu/interface/"
         "?group=register&command=get%20device%20data&token=t%261"
     )
-    url = URL(cloud_module._LOGIN_URL).extend_query({"user": "u", "password": "p"})
+    url = URL(cloud_module.LOGIN_URL).extend_query({"user": "u", "password": "p"})
     assert url.query["command"] == "login"
     assert url.query["role"] == "customer"
 

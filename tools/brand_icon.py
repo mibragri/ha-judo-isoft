@@ -4,8 +4,8 @@ Usage: python brand_icon.py <output-dir>   (needs Pillow)
 Writes icon.png (256 px) and icon@2x.png (512 px), the sizes Home Assistant expects.
 """
 import math
-import sys
 from pathlib import Path
+import sys
 
 from PIL import Image, ImageChops, ImageDraw
 
@@ -37,16 +37,18 @@ def _wave(y: float, thickness: float, amplitude: float = 20, x0: int = 60, x1: i
 
 
 def up(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Scale design-grid points to the oversampled canvas."""
     return [(x * SCALE, y * SCALE) for x, y in points]
 
 
 def render() -> Image.Image:
+    """Draw the icon at the design size."""
     big = SIZE * SCALE
 
     gradient = Image.new("RGB", (1, big))
     for y in range(big):
         t = y / (big - 1)
-        gradient.putpixel((0, y), tuple(round(a + (b - a) * t) for a, b in zip(TOP, BOTTOM)))
+        gradient.putpixel((0, y), tuple(round(a + (b - a) * t) for a, b in zip(TOP, BOTTOM, strict=True)))
     gradient = gradient.resize((big, big))
 
     mask = Image.new("L", (big, big), 0)
@@ -65,6 +67,7 @@ def render() -> Image.Image:
 
 
 def main() -> None:
+    """Write both icon sizes to the directory given on the command line."""
     target = Path(sys.argv[1])
     target.mkdir(parents=True, exist_ok=True)
     icon = render()
