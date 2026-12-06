@@ -12,7 +12,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClien
 from custom_components.judo.const import DOMAIN
 from custom_components.judo.coordinator import async_get_api
 from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN, SERVICE_PRESS
-from homeassistant.config_entries import SOURCE_REAUTH
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import (
     ATTR_ENTITY_ID,
     CONF_HOST,
@@ -167,16 +167,17 @@ async def test_rejected_cloud_credentials_raise_one_repair_issue(
 
 
 @pytest.mark.usefixtures("entity_registry_enabled_by_default")
-@pytest.mark.parametrize("register", ["0100", "0E00", "5700", "5800", "2500"])
+@pytest.mark.parametrize("register", ["FF00", "0100", "0E00", "5700", "5800", "2500"])
 async def test_rejected_credentials_on_any_read_start_reauthentication(
     hass: HomeAssistant, judo: FakeJudo, register: str
 ) -> None:
-    """Optional reads do not swallow an auth error."""
+    """Optional reads do not swallow an auth error; the entry stays loaded."""
     judo.status[register] = 401
     entry = make_entry()
     await setup_entry(hass, entry)
     flows = hass.config_entries.flow.async_progress()
     assert [flow["context"]["source"] for flow in flows] == [SOURCE_REAUTH]
+    assert entry.state is ConfigEntryState.LOADED
 
 
 async def test_cloud_without_regeneration_values(

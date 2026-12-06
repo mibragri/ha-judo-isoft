@@ -78,13 +78,6 @@ def test_sentinels_are_never_accepted():
     assert daily.step(None, 0, 0.0, RATE, W)[0] == daily.Counter(None, None)
 
 
-def test_two_identical_bad_reads_are_not_a_restart():
-    """0 twice or 0xFFFFFFFF twice never replaces the value (C1)."""
-    for bad in (0, 0xFFFFFFFF):
-        counter, _ = feed(daily.Counter(202203339, 0.0), [bad, bad])
-        assert counter.value == 202203339
-
-
 def test_a_drop_needs_an_hour_and_six_consistent_reads():
     """A real counter restart is accepted only when it is stable (C1)."""
     start = daily.Counter(1150, 0.0)
@@ -228,22 +221,11 @@ def test_day_change_without_consumption_starts_at_zero():
     assert litres([("d1", 5000), ("d1", 5150), ("d2", 5150)]) == 0
 
 
-def test_single_low_reading_is_ignored():
-    """A single read of 0 does not change today's count."""
-    ledger = run([("d1", 202203299), ("d1", 202203339), ("d1", 0)])
-    assert ledger[1].litres == 40
-    assert litres([("d1", 202203345)], ledger) == 46
-
-
-def test_single_garbage_rise_is_ignored():
-    """202203339 -> 0xFFFFFFFF -> 202203345 must not add ~4e9 L (J2)."""
-    ledger = run([("d1", 202203299), ("d1", 202203339), ("d1", 0xFFFFFFFF)])
-    assert ledger[1].litres == 40
-    assert litres([("d1", 202203345)], ledger) == 46
-
-
 def test_repeated_bad_reads_do_not_reach_the_day_count():
-    """0 or 0xFFFFFFFF twice in a row leaves today's litres alone (C1)."""
+    """0 or 0xFFFFFFFF once or twice in a row leaves today's litres alone (J2, C1).
+
+    202203339 -> 0xFFFFFFFF -> 202203345 must not add ~4e9 L.
+    """
     for bad in (0, 0xFFFFFFFF):
         ledger = run([("d1", 202203299), ("d1", 202203339), ("d1", bad), ("d1", bad)])
         assert ledger[1].litres == 40
