@@ -145,6 +145,9 @@
     },
     "invalid_auth": {
       "message": "Das Connectivity-Modul hat Benutzername oder Passwort abgelehnt."
+    },
+    "cannot_connect": {
+      "message": "Das Connectivity-Modul antwortet nicht: {error}"
     }
   },
   "issues": {

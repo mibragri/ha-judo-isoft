@@ -13,7 +13,8 @@ from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
-from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import device_registry as dr, issue_registry as ir
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
@@ -39,9 +40,6 @@ _LOGGER = logging.getLogger(__name__)
 class JudoData:
     """Container for one coordinator update cycle."""
 
-    device_type_code: int | None = None
-    device_type_name: str | None = None
-    device_number: str | None = None
     software_version: str | None = None
     installation_date: datetime | None = None
     target_hardness: int | None = None
@@ -109,6 +107,44 @@ async def async_write(action: Awaitable[None]) -> None:
         ) from err
 
 
+MANUFACTURER = "JUDO Wasseraufbereitung"
+
+
+def device_number(entry: ConfigEntry) -> str:
+    """The device number the entry was created for (its unique id).
+
+    It identifies the device from the start, before the module has answered.
+    """
+    if entry.unique_id is None:
+        return entry.entry_id
+    return entry.unique_id.removeprefix("judo-")
+
+
+def entry_device(
+    dev_reg: dr.DeviceRegistry, identifier: tuple[str, str], entry_id: str
+) -> dr.DeviceEntry | None:
+    """The config entry's device with the identifier.
+
+    Home Assistant 2026.8 made a device belong to exactly one config entry,
+    with identifiers unique per entry, and deprecated the global lookup.
+    Earlier releases only have the global lookup, and a device could belong
+    to several entries.
+    """
+    if hasattr(dev_reg, "async_get_device_by_identifier"):
+        return dev_reg.async_get_device_by_identifier(identifier, entry_id)
+    device = dev_reg.async_get_device(identifiers={identifier})
+    if device is None or entry_id not in device.config_entries:
+        return None
+    return device
+
+
+def device_is_shared(device: dr.DeviceEntry, entry_id: str) -> bool:
+    """Whether the device also belongs to other entries (before 2026.8 only)."""
+    if hasattr(device, "config_entry_id"):
+        return False
+    return device.config_entries != {entry_id}
+
+
 def day_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
     """Storage for today's count, so a restart does not reset the value."""
     return Store(hass, 1, f"{DOMAIN}.{entry_id}.daily_baseline")
@@ -119,16 +155,17 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
 
     api: JudoApi
 
+    config_entry: ConfigEntry
+
     def __init__(
         self,
         hass: HomeAssistant,
         config_entry: ConfigEntry,
         api: JudoApi,
-        entry_id: str,
         *,
+        model: str,
         cloud: JudoCloud | None = None,
         commissioning_date: date | None = None,
-        scan_interval: int = DEFAULT_SCAN_INTERVAL,
     ) -> None:
         super().__init__(
             hass,
@@ -137,14 +174,18 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
             # and are cancelled on unload instead of holding the throttle.
             config_entry=config_entry,
             name=DOMAIN,
-            update_interval=timedelta(seconds=scan_interval),
+            update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
         )
         self.api = api
         self.cloud = cloud
         self.commissioning_date = commissioning_date
-        self._static_loaded = False
-        self._static = JudoData()
-        self._store = day_store(hass, entry_id)
+        self.model = model
+        self.device_number = device_number(config_entry)
+        # Read once; retried every cycle until the read succeeded.
+        self._software_version: str | None = None
+        self._installation_date: datetime | None = None
+        self._installation_date_read = False
+        self._store = day_store(hass, config_entry.entry_id)
         self._cloud_issue_raised = False
         self._ledger: Ledger | None = None
 
@@ -194,44 +235,45 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         ir.async_delete_issue(self.hass, DOMAIN, self._cloud_issue_id)
 
     async def _load_static(self) -> None:
-        """Load static device info once on first refresh."""
-        try:
-            code, name = await self.api.get_device_type()
-            self._static.device_type_code = code
-            self._static.device_type_name = name
-        except JudoApiError as err:
-            _LOGGER.warning("device type unavailable: %s", err)
-        try:
-            self._static.device_number = await self.api.get_device_number()
-        except JudoApiError as err:
-            _LOGGER.warning("device number unavailable: %s", err)
-        try:
-            self._static.software_version = await self.api.get_software_version()
-        except JudoApiError as err:
-            _LOGGER.warning("software version unavailable: %s", err)
-        try:
-            self._static.installation_date = await self.api.get_installation_date()
-        except JudoApiError as err:
-            _LOGGER.debug("installation date unavailable: %s", err)
-        self._static_loaded = True
+        """Read the device info that does not change, until each read succeeded."""
+        if self._software_version is None:
+            try:
+                self._software_version = await self.api.get_software_version()
+            except JudoApiAuthError:
+                raise
+            except JudoApiError as err:
+                _LOGGER.debug("software version unavailable: %s", err)
+            else:
+                dev_reg = dr.async_get(self.hass)
+                device = entry_device(
+                    dev_reg,
+                    (DOMAIN, self.device_number),
+                    self.config_entry.entry_id,
+                )
+                if device is not None:
+                    dev_reg.async_update_device(
+                        device.id, sw_version=self._software_version
+                    )
+        if not self._installation_date_read:
+            try:
+                self._installation_date = await self.api.get_installation_date()
+            except JudoApiAuthError:
+                raise
+            except JudoApiError as err:
+                _LOGGER.debug("installation date unavailable: %s", err)
+            else:
+                self._installation_date_read = True
 
     async def _async_update_data(self) -> JudoData:
-        if not self._static_loaded:
-            await self._load_static()
-
-        data = JudoData(
-            device_type_code=self._static.device_type_code,
-            device_type_name=self._static.device_type_name,
-            device_number=self._static.device_number,
-            software_version=self._static.software_version,
-            installation_date=self._static.installation_date,
-            commissioning_date=self.commissioning_date,
-        )
+        data = JudoData(commissioning_date=self.commissioning_date)
         if self.commissioning_date is not None:
             data.days_in_service = days_in_service(
                 self.commissioning_date, dt_util.now().date()
             )
         try:
+            await self._load_static()
+            data.software_version = self._software_version
+            data.installation_date = self._installation_date
             data.target_hardness = await self.api.get_target_hardness()
             salt = await self.api.get_salt()
             data.salt_storage_mass_kg = salt["storage_mass_g"] / 1000
@@ -330,13 +372,13 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         return data
 
     @property
-    def device_info(self) -> dict[str, Any]:
+    def device_info(self) -> DeviceInfo:
         """Device identification used by all entities."""
-        ident = self._static.device_number or "judo"
-        return {
-            "identifiers": {(DOMAIN, ident)},
-            "manufacturer": "JUDO Wasseraufbereitung",
-            "model": self._static.device_type_name or "Connectivity module",
-            "name": f"JUDO {self._static.device_type_name or 'i-soft'}",
-            "sw_version": self._static.software_version,
-        }
+        return DeviceInfo(
+            identifiers={(DOMAIN, self.device_number)},
+            manufacturer=MANUFACTURER,
+            model=self.model,
+            name=f"JUDO {self.model}",
+            serial_number=self.device_number,
+            sw_version=self._software_version,
+        )

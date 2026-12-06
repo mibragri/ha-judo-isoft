@@ -134,6 +134,8 @@ class JudoConfigFlow(ConfigFlow, domain=DOMAIN):
     """Config flow for the JUDO connectivity module."""
 
     VERSION = 1
+    # 1.2: the device is identified by the device number (see __init__).
+    MINOR_VERSION = 2
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None

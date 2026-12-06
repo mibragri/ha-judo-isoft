@@ -1,0 +1,362 @@
+"""Tests for setup, unload, device identity and the migration of 0.2.x entries."""
+
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
+
+from freezegun.api import FrozenDateTimeFactory
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.judo import _migrate_device, async_migrate_entry
+from custom_components.judo.const import DOMAIN
+from custom_components.judo.coordinator import entry_device
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+from .conftest import (
+    DEVICE_NUMBER,
+    FakeJudo,
+    make_entry,
+    next_cycle,
+    setup_entry,
+)
+
+LEGACY = (DOMAIN, "judo")
+KEYS = ("total_water", "daily_water", "connectivity")
+PLATFORM = {"connectivity": "binary_sensor"}
+
+
+def _device(hass: HomeAssistant, entry: MockConfigEntry, identifier: tuple[str, str]):
+    """The entry's device with the identifier."""
+    return entry_device(dr.async_get(hass), identifier, entry.entry_id)
+
+
+def _register_legacy(
+    hass: HomeAssistant, entry: MockConfigEntry, name: str = "JUDO i-soft"
+) -> dict[str, er.RegistryEntry]:
+    """Device and entities as 0.2.9 left them in the registries."""
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={LEGACY},
+        manufacturer="JUDO Wasseraufbereitung",
+        model="Connectivity module",
+        name=name,
+    )
+    ent_reg = er.async_get(hass)
+    return {
+        key: ent_reg.async_get_or_create(
+            PLATFORM.get(key, "sensor"),
+            DOMAIN,
+            f"{entry.entry_id}_{key}",
+            config_entry=entry,
+            device_id=device.id,
+            suggested_object_id=f"{name}_{key}",
+        )
+        for key in KEYS
+    }
+
+
+async def test_device_is_identified_before_the_first_refresh(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """The device number from the unique id identifies the device (J6)."""
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    device = _device(hass, entry, (DOMAIN, DEVICE_NUMBER))
+    assert device is not None
+    assert device.serial_number == DEVICE_NUMBER
+    assert device.model == "i-soft K"
+    assert device.name == "JUDO i-soft K"
+    assert device.sw_version == "4.01"
+    assert _device(hass, entry, LEGACY) is None
+
+
+async def test_static_info_is_read_again_until_it_succeeds(
+    hass: HomeAssistant, judo: FakeJudo, freezer: FrozenDateTimeFactory
+) -> None:
+    """A failed version read is retried and then reaches the device (J6)."""
+    judo.registers["0100"] = ""
+    judo.registers["0E00"] = "zz"
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    device = _device(hass, entry, (DOMAIN, DEVICE_NUMBER))
+    assert device.sw_version is None
+    judo.registers["0100"] = "000105"
+    judo.registers["0E00"] = "6553F100"
+    await next_cycle(hass, freezer)
+    device = _device(hass, entry, (DOMAIN, DEVICE_NUMBER))
+    assert device.sw_version == "5.01"
+    reads = judo.reads.copy()
+    await next_cycle(hass, freezer)
+    assert "0100" not in judo.reads[len(reads) :]
+    assert "0E00" not in judo.reads[len(reads) :]
+
+
+async def test_entry_without_unique_id_uses_its_entry_id(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """Entries without a unique id still get a device of their own."""
+    entry = make_entry(unique_id=None)
+    await setup_entry(hass, entry)
+    assert _device(hass, entry, (DOMAIN, entry.entry_id))
+
+
+async def test_setup_retries_when_the_module_does_not_answer(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """Setup checks the module before it continues."""
+    judo.broken.add("FF00")
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_setup_asks_for_credentials_on_401(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """Rejected credentials at setup start a reauth flow."""
+    judo.status["FF00"] = 401
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    flows = hass.config_entries.flow.async_progress()
+    assert [flow["context"]["source"] for flow in flows] == [SOURCE_REAUTH]
+
+
+async def test_unload(hass: HomeAssistant, judo: FakeJudo) -> None:
+    """The entry unloads cleanly."""
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert entry.state is ConfigEntryState.NOT_LOADED
+
+
+# --- migration of entries created by 0.2.x -------------------------------------
+
+
+async def test_migration_renames_the_legacy_device_in_place(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """The usual upgrade: same device, same entities, new identifier (J6)."""
+    entry = make_entry(minor_version=1)
+    entry.add_to_hass(hass)
+    before = _register_legacy(hass, entry)
+    legacy_id = before["total_water"].device_id
+    dr.async_get(hass).async_update_device(legacy_id, area_id="utility_room")
+
+    await setup_entry(hass, entry)
+
+    assert entry.state is ConfigEntryState.LOADED
+    assert (entry.version, entry.minor_version) == (1, 2)
+    device = _device(hass, entry, (DOMAIN, DEVICE_NUMBER))
+    assert device.id == legacy_id
+    assert device.area_id == "utility_room"
+    assert _device(hass, entry, LEGACY) is None
+    ent_reg = er.async_get(hass)
+    for old in before.values():
+        new = ent_reg.async_get(old.entity_id)
+        assert new.unique_id == old.unique_id
+        assert new.device_id == legacy_id
+    assert hass.states.get(before["total_water"].entity_id).state == "100.0"
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert len(devices) == 1
+
+
+async def test_migration_of_two_installations(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """Each installation's legacy device gets that installation's number (J6)."""
+    first = make_entry(minor_version=1)
+    second = make_entry(minor_version=1, unique_id="judo-555")
+    first.add_to_hass(hass)
+    second.add_to_hass(hass)
+    first_entities = _register_legacy(hass, first)
+    second_entities = _register_legacy(hass, second)
+    assert await async_migrate_entry(hass, first)
+    assert await async_migrate_entry(hass, second)
+    ent_reg = er.async_get(hass)
+    for entry, entities, number in (
+        (first, first_entities, DEVICE_NUMBER),
+        (second, second_entities, "555"),
+    ):
+        device = _device(hass, entry, (DOMAIN, number))
+        for old in entities.values():
+            assert ent_reg.async_get(old.entity_id).device_id == device.id
+
+
+async def test_migration_moves_entities_to_an_existing_device(
+    hass: HomeAssistant,
+) -> None:
+    """A device with the device number already exists (very early versions)."""
+    entry = make_entry(minor_version=1)
+    entry.add_to_hass(hass)
+    entities = _register_legacy(hass, entry)
+    existing = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, DEVICE_NUMBER)}
+    )
+    assert await async_migrate_entry(hass, entry)
+    assert _device(hass, entry, LEGACY) is None
+    for old in entities.values():
+        assert er.async_get(hass).async_get(old.entity_id).device_id == existing.id
+
+
+async def test_migration_without_a_legacy_device(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """Nothing to move: only the version changes."""
+    entry = make_entry(minor_version=1)
+    await setup_entry(hass, entry)
+    assert entry.minor_version == 2
+
+
+async def test_entry_from_a_newer_version_is_not_loaded(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """A downgrade leaves the newer entry alone instead of breaking it."""
+    entry = make_entry(version=2)
+    await setup_entry(hass, entry)
+    assert entry.state is ConfigEntryState.MIGRATION_ERROR
+
+
+# --- the same migration on Home Assistant before 2026.8 -------------------------
+# There a device could belong to several config entries and identifiers were
+# global. FakeOldRegistry implements the part of that API the migration uses.
+
+
+class FakeOldRegistry:
+    """Device registry API of Home Assistant before 2026.8.
+
+    Device ids are those of real devices, so the entity registry accepts them.
+    """
+
+    def __init__(self, hass: HomeAssistant, entry: MockConfigEntry) -> None:
+        """Start empty."""
+        self.devices: dict[str, SimpleNamespace] = {}
+        self._real = dr.async_get(hass)
+        self._entry = entry
+
+    def add(self, entry_ids: set[str], identifier: tuple[str, str], **kw: Any):
+        """Register a device."""
+        real = self._real.async_get_or_create(
+            config_entry_id=self._entry.entry_id,
+            identifiers={(DOMAIN, f"real-{len(self.devices)}")},
+        )
+        device = SimpleNamespace(
+            id=real.id,
+            identifiers={identifier},
+            config_entries=set(entry_ids),
+            manufacturer=kw.get("manufacturer"),
+            model=kw.get("model"),
+            name=kw.get("name"),
+            area_id=kw.get("area_id"),
+        )
+        self.devices[device.id] = device
+        return device
+
+    def async_get_device(self, identifiers: set[tuple[str, str]]):
+        """Global lookup by identifier."""
+        return next(
+            (d for d in self.devices.values() if d.identifiers & identifiers), None
+        )
+
+    def async_get_or_create(self, *, config_entry_id: str, identifiers, **kw: Any):
+        """Create a device (the migration only creates new ones)."""
+        return self.add({config_entry_id}, next(iter(identifiers)), **kw)
+
+    def async_update_device(
+        self,
+        device_id: str,
+        *,
+        new_identifiers=None,
+        area_id=None,
+        remove_config_entry_id=None,
+    ) -> None:
+        """Update the fields the migration touches."""
+        device = self.devices[device_id]
+        if new_identifiers is not None:
+            device.identifiers = new_identifiers
+        if area_id is not None:
+            device.area_id = area_id
+        if remove_config_entry_id is not None:
+            device.config_entries.discard(remove_config_entry_id)
+            if not device.config_entries:
+                del self.devices[device_id]
+
+
+def _old_entities(
+    hass: HomeAssistant, entry: MockConfigEntry, device_id: str
+) -> list[str]:
+    """Entities of the entry on the legacy device."""
+    ent_reg = er.async_get(hass)
+    return [
+        ent_reg.async_get_or_create(
+            "sensor",
+            DOMAIN,
+            f"{entry.entry_id}_{key}",
+            config_entry=entry,
+            device_id=device_id,
+        ).entity_id
+        for key in KEYS
+    ]
+
+
+async def test_old_registry_splits_a_shared_legacy_device(
+    hass: HomeAssistant,
+) -> None:
+    """Two installations shared one legacy device; each gets its own (J6)."""
+    first = make_entry(minor_version=1)
+    second = make_entry(minor_version=1, unique_id="judo-555")
+    first.add_to_hass(hass)
+    second.add_to_hass(hass)
+    registry = FakeOldRegistry(hass, first)
+    legacy = registry.add(
+        {first.entry_id, second.entry_id}, LEGACY, name="JUDO i-soft", area_id="cellar"
+    )
+    first_ids = _old_entities(hass, first, legacy.id)
+    second_ids = _old_entities(hass, second, legacy.id)
+    _migrate_device(hass, first, registry)
+    own = registry.async_get_device({(DOMAIN, DEVICE_NUMBER)})
+    assert (own.name, own.area_id) == ("JUDO i-soft", "cellar")
+    assert legacy.config_entries == {second.entry_id}
+    _migrate_device(hass, second, registry)
+    ent_reg = er.async_get(hass)
+    assert all(ent_reg.async_get(e).device_id == own.id for e in first_ids)
+    # The legacy device now belongs to the second entry alone and is renamed.
+    assert registry.async_get_device({(DOMAIN, "555")}) is legacy
+    assert all(ent_reg.async_get(e).device_id == legacy.id for e in second_ids)
+    assert registry.async_get_device({LEGACY}) is None
+
+
+async def test_old_registry_renames_a_legacy_device_of_one_entry(
+    hass: HomeAssistant,
+) -> None:
+    """Without sharing the device is renamed in place."""
+    entry = make_entry(minor_version=1)
+    entry.add_to_hass(hass)
+    registry = FakeOldRegistry(hass, entry)
+    legacy = registry.add({entry.entry_id}, LEGACY)
+    _migrate_device(hass, entry, registry)
+    assert legacy.identifiers == {(DOMAIN, DEVICE_NUMBER)}
+
+
+async def test_old_registry_ignores_a_legacy_device_of_another_entry(
+    hass: HomeAssistant,
+) -> None:
+    """The global lookup may find a legacy device that is not this entry's."""
+    entry = make_entry(minor_version=1)
+    entry.add_to_hass(hass)
+    registry = FakeOldRegistry(hass, entry)
+    legacy = registry.add({"other"}, LEGACY)
+    _migrate_device(hass, entry, registry)
+    assert legacy.identifiers == {LEGACY}
+
+
+async def test_old_registry_shared_device_without_area(hass: HomeAssistant) -> None:
+    """The new device only gets an area when the legacy device had one."""
+    entry = make_entry(minor_version=1)
+    entry.add_to_hass(hass)
+    registry = FakeOldRegistry(hass, entry)
+    registry.add({entry.entry_id, "other"}, LEGACY)
+    _migrate_device(hass, entry, registry)
+    assert registry.async_get_device({(DOMAIN, DEVICE_NUMBER)}).area_id is None
