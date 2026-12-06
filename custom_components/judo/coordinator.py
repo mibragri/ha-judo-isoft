@@ -199,7 +199,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         self._save_scheduled = False
         # Counter values the sensors had before the restart (see seed_counter).
         self._seeds: dict[str, Counter] = {}
-        self._cloud_issue_raised = False
+        self._cloud_rejected = False
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -378,7 +378,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         if soft.value is not None:
             data.soft_water_m3 = soft.value / 1000
 
-        if self.cloud is not None:
+        if self.cloud is not None and not self._cloud_rejected:
             await self._update_cloud(self.cloud, data, counters, at)
 
         self._save_ledger(Ledger(meter, counters))
@@ -400,7 +400,8 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         except JudoCloudError as err:
             _LOGGER.debug("cloud unavailable: %s", err)
             return
-        self._cloud_auth_ok()
+        # Clears an issue left by the coordinator before a reload.
+        ir.async_delete_issue(self.hass, DOMAIN, self._cloud_issue_id)
         data.cloud_available = True
         data.live_flow_l_per_h = state.get("live_flow_l_per_h")
         data.input_hardness_dh = state.get("input_hardness_dh")
@@ -433,10 +434,16 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         return f"cloud_auth_failed_{self.config_entry.entry_id}"
 
     def _cloud_auth_failed(self) -> None:
-        """Raise a repair issue once instead of a warning every cycle."""
-        if self._cloud_issue_raised:
-            return
-        _LOGGER.warning("myjudo.eu rejected the cloud credentials")
+        """Stop asking the cloud and raise a repair issue.
+
+        The same credentials would be rejected every cycle; reconfigure
+        reloads the entry with new ones.
+        """
+        self._cloud_rejected = True
+        _LOGGER.warning(
+            "myjudo.eu rejected the cloud credentials; the cloud is not asked"
+            " again until the entry is reconfigured or reloaded"
+        )
         ir.async_create_issue(
             self.hass,
             DOMAIN,
@@ -446,11 +453,3 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
             translation_key="cloud_auth_failed",
             translation_placeholders={"title": self.config_entry.title},
         )
-        self._cloud_issue_raised = True
-
-    def _cloud_auth_ok(self) -> None:
-        if self._cloud_issue_raised:
-            _LOGGER.info("myjudo.eu accepts the cloud credentials again")
-            self._cloud_issue_raised = False
-        # Also clears an issue left by the coordinator before a reload.
-        ir.async_delete_issue(self.hass, DOMAIN, self._cloud_issue_id)
