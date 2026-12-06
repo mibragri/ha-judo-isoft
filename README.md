@@ -126,17 +126,19 @@ Long-term statistics of the removed entities stay in the recorder database until
 - **Diagnostics:** *Settings → Devices & services → JUDO →* three-dot menu → **Download diagnostics**. Addresses, credentials, the device number and the service contact are removed from the file; please attach it to bug reports.
 - **Debug logging:** add `custom_components.judo: debug` under `logger: logs:` in `configuration.yaml`.
 
-## Upgrading to 0.3.0
+## Upgrading from 0.2.x
 
-Existing installations are migrated automatically when Home Assistant starts; entities, entity ids and history are kept.
+0.3.0 needs Home Assistant **2025.5.0** or newer. Existing installations are migrated automatically when Home Assistant starts; entities, entity ids and history are kept. Visible changes:
 
-- Earlier versions registered every unit under the same device identifier. Each unit now has its own device, identified by its device number, with model, serial number and software version. The device keeps its area; its name becomes "JUDO" plus the model.
-- The commissioning date moves from the connection settings to the integration's options (**Configure**).
-- *Status* reports the states `normal`, `regenerating`, `valve_locked` and `leakage_protection` (earlier: texts with spaces).
-- *Operating time* is a number (a duration in days) instead of the text "Xd Yh Zmin".
-- *Soft water* and *Regenerations* appear one cycle (about five minutes) after the first start of 0.3.0: 0.2.x stored no earlier value for them to be checked against. *Total water* continues at once.
-- The device is named "JUDO" until the module has told its model, if Home Assistant starts while the module is unreachable.
-- The status sensor's debug attributes (`index_792_hex` and others) moved to the diagnostics download.
+- **Device:** earlier versions registered every unit under the same device identifier. Each unit now has its own device, identified by its device number, with model, serial number and software version. The device keeps its area; its name becomes "JUDO" plus the model (just "JUDO" until the module has told its model, if Home Assistant starts while the module is unreachable).
+- **Commissioning date:** moved from the connection settings to the integration's options (**Configure**).
+- **Status:** the states are `normal`, `regenerating`, `valve_locked` and `leakage_protection` (earlier: texts with spaces, such as `valve locked`). Automations comparing the old texts need the new values.
+- **Status attributes:** `index_792_hex`, `holiday_mode_raw`, `water_lock_raw`, `water_lock_active` and `regeneration_active` are no longer attributes of the status sensor; they are in the diagnostics download.
+- **Operating time:** a number of days (a duration) instead of the text "Xd Yh Zmin".
+- **Entity categories:** Connected, Target water hardness, Operating time and Installation date are diagnostic entities now, so they appear under *Diagnostic* on the device page.
+- **Soft water and Regenerations** may appear one cycle (about five minutes) late after the first start of 0.3.0: 0.2.x stored no earlier value for them to be checked against. *Total water* continues at once.
+
+**Downgrading to 0.2.x is not supported.** 0.2.x does load the migrated entry, but it does not see the commissioning date (now an option), and it registers its device under the old shared identifier again, a new device without the area you assigned.
 
 ## Quality
 
