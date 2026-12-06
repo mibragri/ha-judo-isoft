@@ -25,6 +25,18 @@
         "data_description": {
           "commissioning_date": "The date your unit was installed. The device's own installation date is not reliable; with this date the integration shows the right one and counts the days in service."
         }
+      },
+      "reauth_confirm": {
+        "title": "Sign in to the connectivity module again",
+        "description": "The connectivity module at {host} rejected the stored username or password.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        },
+        "data_description": {
+          "username": "API user on the connectivity module.",
+          "password": "Password of that user on the connectivity module."
+        }
       }
     },
     "error": {
@@ -33,7 +45,9 @@
       "cloud_password_required": "Enter the myjudo.eu password for this account"
     },
     "abort": {
-      "already_configured": "Device is already configured."
+      "already_configured": "Device is already configured.",
+      "wrong_device": "This address belongs to a different JUDO unit. Add it as a new device instead.",
+      "reauth_successful": "Re-authentication was successful."
     }
   },
   "entity": {
@@ -97,6 +111,15 @@
   "exceptions": {
     "write_failed": {
       "message": "Writing to the module failed: {error}"
+    },
+    "invalid_auth": {
+      "message": "The connectivity module rejected the username or password."
+    }
+  },
+  "issues": {
+    "cloud_auth_failed": {
+      "title": "myjudo.eu rejected the cloud credentials",
+      "description": "The cloud account configured for {title} was rejected by myjudo.eu. Live values from the cloud are unavailable until you enter working credentials: open the integration and choose Reconfigure."
     }
   }
 }

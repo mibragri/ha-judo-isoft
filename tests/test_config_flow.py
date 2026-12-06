@@ -22,6 +22,7 @@ from .conftest import (
     UNIQUE_ID,
     FakeCloud,
     FakeJudo,
+    le,
     make_entry,
 )
 
@@ -236,3 +237,59 @@ async def test_reconfigure_reports_errors(hass: HomeAssistant, judo: FakeJudo) -
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "invalid_auth"}
     assert entry.data[CONF_PASSWORD] == "pw"
+
+
+async def test_reauth_updates_the_credentials(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """New credentials are checked and stored (J10)."""
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    result = await entry.start_reauth_flow(hass)
+    assert result["step_id"] == "reauth_confirm"
+    assert _prefilled(result["data_schema"]) == {CONF_USERNAME: "admin"}
+    judo.status["FF00"] = 401
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_USERNAME: "admin", CONF_PASSWORD: "still-wrong"}
+    )
+    assert result["errors"] == {"base": "invalid_auth"}
+    del judo.status["FF00"]
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_USERNAME: "admin", CONF_PASSWORD: "new"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert entry.data[CONF_PASSWORD] == "new"
+
+
+async def test_reauth_refuses_a_different_unit(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """Credentials for another unit at the same address are not taken (J10)."""
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    judo.registers["0600"] = le(87654321)
+    result = await entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_USERNAME: "admin", CONF_PASSWORD: "new"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_device"
+    assert entry.data[CONF_PASSWORD] == "pw"
+
+
+async def test_reconfigure_refuses_a_different_unit(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """A new address that answers with another device number is refused (J10)."""
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    judo.registers["0600"] = le(87654321)
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_HOST: HOST, CONF_USERNAME: "other", CONF_PASSWORD: "pw"},
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_device"
+    assert entry.data[CONF_USERNAME] == "admin"

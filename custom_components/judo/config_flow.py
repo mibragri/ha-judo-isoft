@@ -170,17 +170,57 @@ class JudoConfigFlow(ConfigFlow, domain=DOMAIN):
             data = _merge(entry.data, user_input)
             # The connection is only checked when its settings changed, so the
             # commissioning date can be set while the module is unreachable.
-            err = None
+            err = device_number = None
             if any(data.get(key) != entry.data.get(key) for key in _CONNECTION_KEYS):
-                err, _, _ = await _validate(self.hass, data)
+                err, device_number, _ = await _validate(self.hass, data)
             if err:
                 errors["base"] = err
             else:
+                if device_number is not None:
+                    # The address may now point at a different unit.
+                    await self.async_set_unique_id(f"judo-{device_number}")
+                    self._abort_if_unique_id_mismatch(reason="wrong_device")
                 return self.async_update_reload_and_abort(entry, data=data)
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=self.add_suggested_values_to_schema(
                 _schema(user_step=False), _suggested(entry.data, user_input)
             ),
+            errors=errors,
+        )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """The module rejected the stored credentials."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for the module's username and password again."""
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            data = {**entry.data, **user_input}
+            err, device_number, _ = await _validate(self.hass, data)
+            if err:
+                errors["base"] = err
+            else:
+                await self.async_set_unique_id(f"judo-{device_number}")
+                self._abort_if_unique_id_mismatch(reason="wrong_device")
+                return self.async_update_reload_and_abort(entry, data=data)
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(
+                    {
+                        vol.Required(CONF_USERNAME): _TEXT,
+                        vol.Required(CONF_PASSWORD): _PASSWORD,
+                    }
+                ),
+                _suggested(entry.data, user_input),
+            ),
+            description_placeholders={"host": entry.data[CONF_HOST]},
             errors=errors,
         )

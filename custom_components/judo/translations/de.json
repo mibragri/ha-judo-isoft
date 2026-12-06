@@ -29,6 +29,18 @@
         "data_description": {
           "commissioning_date": "Der Tag, an dem die Anlage eingebaut wurde. Das Datum aus dem Gerät ist nicht verlässlich; mit dieser Angabe zeigt die Integration das richtige Datum und zählt die Tage in Betrieb."
         }
+      },
+      "reauth_confirm": {
+        "title": "Erneut am Connectivity-Modul anmelden",
+        "description": "Das Connectivity-Modul unter {host} hat den gespeicherten Benutzernamen oder das Passwort abgelehnt.",
+        "data": {
+          "username": "Benutzername",
+          "password": "Passwort"
+        },
+        "data_description": {
+          "username": "API-Benutzer auf dem Connectivity-Modul.",
+          "password": "Passwort dieses Benutzers auf dem Connectivity-Modul."
+        }
       }
     },
     "error": {
@@ -40,7 +52,9 @@
     },
     "abort": {
       "already_configured": "Dieses Gerät ist bereits konfiguriert.",
-      "reconfigure_successful": "Konfiguration erfolgreich aktualisiert — die Integration wird neu geladen."
+      "reconfigure_successful": "Konfiguration erfolgreich aktualisiert — die Integration wird neu geladen.",
+      "wrong_device": "Unter dieser Adresse antwortet eine andere JUDO-Anlage. Bitte als neues Gerät hinzufügen.",
+      "reauth_successful": "Erneute Anmeldung erfolgreich."
     }
   },
   "entity": {
@@ -122,6 +136,15 @@
   "exceptions": {
     "write_failed": {
       "message": "Schreiben auf das Modul fehlgeschlagen: {error}"
+    },
+    "invalid_auth": {
+      "message": "Das Connectivity-Modul hat Benutzername oder Passwort abgelehnt."
+    }
+  },
+  "issues": {
+    "cloud_auth_failed": {
+      "title": "myjudo.eu hat die Cloud-Anmeldedaten abgelehnt",
+      "description": "Das für {title} eingerichtete Cloud-Konto wurde von myjudo.eu abgelehnt. Die Live-Werte aus der Cloud bleiben nicht verfügbar, bis funktionierende Anmeldedaten eingetragen sind: Integration öffnen und „Neu konfigurieren“ wählen."
     }
   }
 }
