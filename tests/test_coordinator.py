@@ -247,7 +247,7 @@ async def _hours(hass: HomeAssistant, freezer: FrozenDateTimeFactory, n: int) ->
         await hass.async_block_till_done(wait_background_tasks=True)
 
 
-async def test_settings_are_read_hourly_and_after_writes(
+async def test_settings_are_read_hourly(
     hass: HomeAssistant, judo: FakeJudo, freezer: FrozenDateTimeFactory
 ) -> None:
     """Target hardness, salt warning and service contact change rarely (J3-7)."""
@@ -281,7 +281,8 @@ async def test_settings_are_read_hourly_and_after_writes(
     )
     before = len(judo.reads)
     await next_cycle(hass, freezer)
-    assert "5100" in _cycle_reads(judo, before)
+    # No write touches a setting register: an action brings nothing forward (V-2).
+    assert _cycle_reads(judo, before) == ["5600", "2800", "2900"]
 
 
 @pytest.mark.usefixtures("entity_registry_enabled_by_default")
