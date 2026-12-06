@@ -56,8 +56,8 @@ REGENERATIONS_WIDTH = 2
 # older time of the last read only widens the plausibility window.
 LEDGER_SAVE_DELAY_S = 900
 # Settings (target hardness, salt warning, service contact) change only when
-# someone edits them on the unit: read on the first cycle, after a write, and
-# then at most this often.
+# someone edits them on the unit (no write of this integration touches them):
+# read on the first cycle and then at most this often.
 SETTINGS_INTERVAL_S = 3600
 # A register the cycle can do without that answers empty this many times in a
 # row is taken as unsupported by the model and not read again until reload.
@@ -210,7 +210,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         self._target_hardness: int | None = None
         self._salt_warning_days: int | None = None
         self._service_contact: str | None = None
-        # When the settings were read (monotonic seconds); None: read next cycle.
+        # When the settings were read (monotonic seconds); None: not yet.
         self._settings_read_at: float | None = None
         self._store = day_store(hass, config_entry.entry_id)
         self._ledger: Ledger | None = None
@@ -365,10 +365,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         self._settings_read_at = now
 
     async def async_write(self, action: Awaitable[None]) -> None:
-        """Run a write on the module; a failure is reported to the user.
-
-        The next cycle reads the settings again.
-        """
+        """Run a write on the module; a failure is reported to the user."""
         try:
             await action
         except JudoApiError as err:
@@ -377,8 +374,6 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
                 translation_key="write_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
-        finally:
-            self._settings_read_at = None
 
     async def _async_update_data(self) -> JudoData:
         data = JudoData()
