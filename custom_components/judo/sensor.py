@@ -116,12 +116,14 @@ SENSORS: tuple[JudoSensorDescription, ...] = (
         translation_key="operating_time",
         # Device counter whose meaning depends on the model (see README).
         device_class=SensorDeviceClass.DURATION,
-        native_unit_of_measurement=UnitOfTime.MINUTES,
-        suggested_unit_of_measurement=UnitOfTime.DAYS,
+        # Days natively, so installations that had the text sensor show days too.
+        native_unit_of_measurement=UnitOfTime.DAYS,
         suggested_display_precision=1,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        value_fn=lambda d: d.operating_minutes,
+        value_fn=lambda d: (
+            None if d.operating_minutes is None else d.operating_minutes / 1440
+        ),
     ),
     JudoSensorDescription(
         key="daily_water",

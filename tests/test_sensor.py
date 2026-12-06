@@ -136,3 +136,18 @@ async def test_no_installation_date_at_all(hass: HomeAssistant, judo: FakeJudo) 
     entry = make_entry()
     await setup_entry(hass, entry)
     assert state(hass, entry, "sensor", "installation_date").state == STATE_UNKNOWN
+
+
+async def test_operating_time_of_an_upgraded_installation(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """The former text sensor stays enabled and now reports days."""
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    old = er.async_get(hass).async_get_or_create(
+        "sensor", "judo", f"{entry.entry_id}_operating_time", config_entry=entry
+    )
+    await setup_entry(hass, entry)
+    operating = hass.states.get(old.entity_id)
+    assert operating.attributes[ATTR_UNIT_OF_MEASUREMENT] == UnitOfTime.DAYS
+    assert float(operating.state) == pytest.approx((100 * 1440 + 3 * 60 + 5) / 1440)
