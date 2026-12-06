@@ -1,7 +1,7 @@
 """DataUpdateCoordinator for the JUDO integration."""
 
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 import logging
 import time
@@ -435,56 +435,50 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         if soft.value is not None:
             data.soft_water_m3 = soft.value / 1000
 
-        if self.cloud is not None and not self._cloud_rejected:
-            await self._update_cloud(self.cloud, data, counters, at)
+        if (state := await self._cloud_state()) is not None:
+            _apply_cloud(data, state, counters, at)
 
         self._save_ledger(Ledger(meter, counters))
         return data
 
-    async def _update_cloud(
-        self,
-        cloud: JudoCloud,
-        data: JudoData,
-        counters: dict[str, Counter],
-        at: float,
-    ) -> None:
-        """Add the cloud values; a cloud failure leaves the local values alone."""
+    async def async_refresh_cloud(self) -> None:
+        """Fetch only the cloud values, for an action only the cloud shows.
+
+        They are added to the latest data, without reading the module. A
+        failure changes nothing; the next cycle reports it.
+        """
+        state = await self._cloud_state()
+        if state is None or self.data is None:
+            return
+        # Taken after the request, so a cycle that finished meanwhile is kept.
+        data = replace(self.data)
+        assert self._ledger is not None  # loaded by the cycle that set data
+        counters = dict(self._ledger.counters)
+        _apply_cloud(data, state, counters, dt_util.now().timestamp())
+        self._save_ledger(replace(self._ledger, counters=counters))
+        # Not async_set_updated_data: that would mark a failed local cycle
+        # as successful and restart the poll interval.
+        self.data = data
+        self.async_update_listeners()
+
+    async def _cloud_state(self) -> dict[str, Any] | None:
+        """The cloud values; None without a cloud, or while it fails.
+
+        A cloud failure never affects the local values.
+        """
+        if self.cloud is None or self._cloud_rejected:
+            return None
         try:
-            state = await cloud.get_state()
+            state = await self.cloud.get_state()
         except JudoCloudAuthError:
             self._cloud_auth_failed()
-            return
+            return None
         except JudoCloudError as err:
             _LOGGER.debug("cloud unavailable: %s", err)
-            return
+            return None
         # Clears an issue left by the coordinator before a reload.
         ir.async_delete_issue(self.hass, DOMAIN, self._cloud_issue_id)
-        data.cloud_available = True
-        data.live_flow_l_per_h = state.get("live_flow_l_per_h")
-        data.input_hardness_dh = state.get("input_hardness_dh")
-        data.battery_backup_percent = state.get("battery_backup_percent")
-        data.days_until_maintenance = state.get("days_until_maintenance")
-        data.status = state.get("status_text")
-        if (regenerations := state.get("regeneration_count")) is not None:
-            counter = counters["regenerations"] = step(
-                counters.get("regenerations"),
-                regenerations,
-                at,
-                MAX_REGENERATIONS_PER_S,
-                REGENERATIONS_WIDTH,
-            )[0]
-            data.regeneration_count = counter.value
-        data.cloud_raw = {
-            key: state[key]
-            for key in (
-                "holiday_mode_raw",
-                "water_lock_raw",
-                "water_lock_active",
-                "regeneration_active",
-                "index_792_hex",
-            )
-            if state.get(key) is not None
-        }
+        return state
 
     @property
     def _cloud_issue_id(self) -> str:
@@ -510,3 +504,35 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
             translation_key="cloud_auth_failed",
             translation_placeholders={"title": self.config_entry.title},
         )
+
+
+def _apply_cloud(
+    data: JudoData, state: dict[str, Any], counters: dict[str, Counter], at: float
+) -> None:
+    """Add the cloud values; the regeneration counter is checked like the others."""
+    data.cloud_available = True
+    data.live_flow_l_per_h = state.get("live_flow_l_per_h")
+    data.input_hardness_dh = state.get("input_hardness_dh")
+    data.battery_backup_percent = state.get("battery_backup_percent")
+    data.days_until_maintenance = state.get("days_until_maintenance")
+    data.status = state.get("status_text")
+    if (regenerations := state.get("regeneration_count")) is not None:
+        counter = counters["regenerations"] = step(
+            counters.get("regenerations"),
+            regenerations,
+            at,
+            MAX_REGENERATIONS_PER_S,
+            REGENERATIONS_WIDTH,
+        )[0]
+        data.regeneration_count = counter.value
+    data.cloud_raw = {
+        key: state[key]
+        for key in (
+            "holiday_mode_raw",
+            "water_lock_raw",
+            "water_lock_active",
+            "regeneration_active",
+            "index_792_hex",
+        )
+        if state.get(key) is not None
+    }
