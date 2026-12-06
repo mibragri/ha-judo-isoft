@@ -49,8 +49,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> bool
     apart, so a full refresh takes 2-3 minutes. Setup does not wait for the
     module: entities appear immediately as 'unknown' and populate as the
     throttled first refresh progresses in the background. While the module
-    does not answer, the entry stays loaded and Connected shows off; the
-    counters keep their stored state. Rejected credentials start a
+    does not answer, the entry stays loaded: Connected shows off, the
+    sensors are unavailable until the module answers again, and the stored
+    counters keep guarding the next readings. Rejected credentials start a
     reauthentication from the refresh.
     """
     api = async_get_api(hass, entry.data)
@@ -101,7 +102,8 @@ async def _async_options_updated(hass: HomeAssistant, entry: JudoConfigEntry) ->
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> bool:
-    """Unload a config entry."""
+    """Unload a config entry; the counters are written first."""
+    await entry.runtime_data.async_flush()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 

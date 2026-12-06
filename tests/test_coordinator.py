@@ -26,6 +26,7 @@ from .conftest import (
     FakeCloud,
     FakeJudo,
     cloud_payload,
+    default_registers,
     make_entry,
     next_cycle,
     setup_entry,
@@ -175,3 +176,19 @@ async def test_cloud_without_regeneration_values(
     await setup_entry(hass, entry)
     assert state(hass, entry, "sensor", "regeneration_count").state == STATE_UNKNOWN
     assert state(hass, entry, "sensor", "live_flow").state == "120"
+
+
+async def test_unreachable_module_fails_the_cycle_at_the_first_read(
+    hass: HomeAssistant, judo: FakeJudo, freezer: FrozenDateTimeFactory
+) -> None:
+    """A connection error ends the cycle at once; Connected goes off without delay (L3)."""
+    judo.registers["0100"] = ""  # unsupported: skipped, the cycle goes on
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    assert entry.runtime_data.last_update_success
+    for register in default_registers():
+        judo.broken.add(register)
+    reads = len(judo.reads)
+    await next_cycle(hass, freezer)
+    assert judo.reads[reads:] == ["0100"]
+    assert state(hass, entry, "binary_sensor", "connectivity").state == "off"

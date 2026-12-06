@@ -1,10 +1,15 @@
 """Counters that feed statistics publish only plausible readings (J1, J2, C1, M1, M2)."""
 
+from typing import Any
+
 from freezegun.api import FrozenDateTimeFactory
 import pytest
-from pytest_homeassistant_custom_component.common import mock_restore_cache
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    mock_restore_cache_with_extra_data,
+)
 
-from custom_components.judo.coordinator import day_store
+from custom_components.judo.coordinator import LEDGER_SAVE_DELAY_S, day_store
 from custom_components.judo.daily import DROP_CONFIRM_READS, DROP_CONFIRM_S
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
@@ -137,26 +142,44 @@ async def test_plausibility_survives_a_restart(
     assert state(hass, entry, "sensor", "total_water").state == "100.0"
 
 
+def _restore(
+    hass: HomeAssistant,
+    entry: MockConfigEntry,
+    last: dict[str, tuple[str, Any, str | None]],
+) -> None:
+    """Restore data of counter sensors: key -> (state, native value, native unit)."""
+    ent_reg = er.async_get(hass)
+    mock_restore_cache_with_extra_data(
+        hass,
+        [
+            (
+                State(
+                    ent_reg.async_get_or_create(
+                        "sensor", "judo", f"{entry.entry_id}_{key}", config_entry=entry
+                    ).entity_id,
+                    shown,
+                ),
+                {"native_value": value, "native_unit_of_measurement": unit},
+            )
+            for key, (shown, value, unit) in last.items()
+        ],
+    )
+
+
 async def test_last_states_seed_the_counters_without_storage(
     hass: HomeAssistant, judo: FakeJudo, cloud: FakeCloud
 ) -> None:
-    """Lost counter storage: the sensors' last states guard the first reading (M2)."""
+    """Lost counter storage: the sensors' last values guard the first reading (M2)."""
     entry = make_entry(cloud=True)
     entry.add_to_hass(hass)
-    ent_reg = er.async_get(hass)
-    ids = {
-        key: ent_reg.async_get_or_create(
-            "sensor", "judo", f"{entry.entry_id}_{key}", config_entry=entry
-        ).entity_id
-        for key in ("total_water", "soft_water", "regeneration_count")
-    }
-    mock_restore_cache(
+    _restore(
         hass,
-        [
-            State(ids["total_water"], "99.99"),
-            State(ids["soft_water"], "unknown"),
-            State(ids["regeneration_count"], "499"),
-        ],
+        entry,
+        {
+            "total_water": ("99.99", 99.99, "m³"),
+            "soft_water": ("unknown", None, "m³"),
+            "regeneration_count": ("499", 499, None),
+        },
     )
     judo.registers["2900"] = le(0xFFFFFFF0)
     cloud.payload = cloud_payload(regenerations=500)
@@ -164,24 +187,55 @@ async def test_last_states_seed_the_counters_without_storage(
     # Seeded and plausible: published at once.
     assert state(hass, entry, "sensor", "total_water").state == "100.0"
     assert state(hass, entry, "sensor", "regeneration_count").state == "500"
-    # No usable last state: the first reading (here garbage) waits.
+    # No usable last value: the first reading (here garbage) waits.
     assert state(hass, entry, "sensor", "soft_water").state == STATE_UNKNOWN
+
+
+async def test_seed_uses_the_native_value_not_the_display_unit(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """A user showing water in litres must not get a seed 1000 times too high (L1)."""
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    _restore(
+        hass,
+        entry,
+        {
+            "total_water": ("99990.0", 99.99, "m³"),
+            "soft_water": ("21133.7", 79.995, "m³"),
+        },
+    )
+    await setup_entry(hass, entry)
+    assert state(hass, entry, "sensor", "total_water").state == "100.0"
+    assert state(hass, entry, "sensor", "soft_water").state == "80.0"
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        ("0.0", 0.0, "m³"),
+        ("unknown", "unknown", "m³"),
+        ("100.0", 100.0, "L"),
+    ],
+)
+async def test_unusable_last_values_are_no_seed(
+    hass: HomeAssistant, judo: FakeJudo, last: tuple[str, Any, str | None]
+) -> None:
+    """0, a non-number or a foreign native unit guards nothing."""
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    _restore(hass, entry, {"total_water": last})
+    await setup_entry(hass, entry)
+    assert state(hass, entry, "sensor", "total_water").state == STATE_UNKNOWN
 
 
 async def test_implausible_first_reading_after_a_seed_is_held(
     hass: HomeAssistant, judo: FakeJudo
 ) -> None:
-    """A seeded counter rejects a first reading far above its last state (M2)."""
+    """A seeded counter rejects a first reading far above its last value (M2)."""
     entry = make_entry()
     entry.add_to_hass(hass)
-    eid = (
-        er.async_get(hass)
-        .async_get_or_create(
-            "sensor", "judo", f"{entry.entry_id}_total_water", config_entry=entry
-        )
-        .entity_id
-    )
-    mock_restore_cache(hass, [State(eid, "1.0")])
+    _restore(hass, entry, {"total_water": ("1.0", 1.0, "m³")})
     await setup_entry(hass, entry)
     assert state(hass, entry, "sensor", "total_water").state == "1.0"
 
@@ -227,25 +281,29 @@ async def test_removing_the_entry_removes_the_stored_counters(
     entry = make_entry()
     await setup_entry(hass, entry)
     key = day_store(hass, entry.entry_id).key
-    assert key in hass_storage
+    await hass.config_entries.async_unload(entry.entry_id)
+    assert key in hass_storage  # flushed on unload
     await hass.config_entries.async_remove(entry.entry_id)
     await hass.async_block_till_done()
     assert key not in hass_storage
 
 
-async def test_a_zero_last_state_is_no_seed(
-    hass: HomeAssistant, judo: FakeJudo
+async def test_counters_are_saved_in_batches_and_on_unload(
+    hass: HomeAssistant,
+    judo: FakeJudo,
+    hass_storage: dict,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
-    """A last state of 0 is what a failed read showed; it guards nothing."""
+    """Not every cycle writes the file; unload writes the latest state (L2)."""
     entry = make_entry()
-    entry.add_to_hass(hass)
-    eid = (
-        er.async_get(hass)
-        .async_get_or_create(
-            "sensor", "judo", f"{entry.entry_id}_total_water", config_entry=entry
-        )
-        .entity_id
-    )
-    mock_restore_cache(hass, [State(eid, "0.0")])
-    await setup_entry(hass, entry)
-    assert state(hass, entry, "sensor", "total_water").state == STATE_UNKNOWN
+    key = f"judo.{entry.entry_id}.daily_baseline"
+    await setup_counted(hass, entry, freezer)
+    assert key not in hass_storage
+    for _ in range(int(LEDGER_SAVE_DELAY_S // SCAN)):
+        await next_cycle(hass, freezer)
+    saved = hass_storage[key]["data"]["counters"]["total"]["at"]
+    judo.registers["2800"] = le(100_020)
+    await next_cycle(hass, freezer)
+    assert hass_storage[key]["data"]["counters"]["total"]["at"] == saved
+    await hass.config_entries.async_unload(entry.entry_id)
+    assert hass_storage[key]["data"]["last_l"] == 100_020
