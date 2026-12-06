@@ -17,7 +17,6 @@ TO_REDACT = {
     CONF_PASSWORD,
     CONF_CLOUD_USER,
     CONF_CLOUD_PASSWORD,
-    "token",
     "title",
     "unique_id",
     "device_number",

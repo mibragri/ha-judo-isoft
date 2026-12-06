@@ -98,10 +98,15 @@ async def test_static_info_is_read_again_until_it_succeeds(
 async def test_entry_without_unique_id_uses_its_entry_id(
     hass: HomeAssistant, judo: FakeJudo
 ) -> None:
-    """Entries without a unique id still get a device of their own."""
+    """Entries without a unique id still get a device of their own.
+
+    The entry id is no serial number and is not shown as one (J3-15).
+    """
     entry = make_entry(unique_id=None)
     await setup_entry(hass, entry)
-    assert _device(hass, entry, (DOMAIN, entry.entry_id))
+    device = _device(hass, entry, (DOMAIN, entry.entry_id))
+    assert device is not None
+    assert device.serial_number is None
 
 
 async def test_module_down_at_boot_still_loads(

@@ -131,6 +131,8 @@ def device_number(entry: ConfigEntry) -> str:
     """The device number the entry was created for (its unique id).
 
     It identifies the device from the start, before the module has answered.
+    Every config flow sets a unique id; the entry id is kept as a fallback for
+    entries of unknown origin.
     """
     if entry.unique_id is None:
         return entry.entry_id
@@ -224,7 +226,11 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
             manufacturer=MANUFACTURER,
             model=self.model,
             name=self._device_name,
-            serial_number=self.device_number,
+            # Entries without a unique id are identified by their entry id,
+            # which is no serial number.
+            serial_number=None
+            if self.config_entry.unique_id is None
+            else self.device_number,
             sw_version=self._software_version,
         )
 
