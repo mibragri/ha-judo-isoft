@@ -3,15 +3,8 @@
 Run with: python -m pytest tests/
 The module under test has no Home Assistant imports, so it is loaded by path.
 """
-import importlib.util
-import sys
-from pathlib import Path
 
-_PATH = Path(__file__).parent.parent / "custom_components" / "judo" / "daily.py"
-_SPEC = importlib.util.spec_from_file_location("judo_daily", _PATH)
-daily = importlib.util.module_from_spec(_SPEC)
-sys.modules[_SPEC.name] = daily
-_SPEC.loader.exec_module(daily)
+from custom_components.judo import daily
 
 
 def run(readings, meter=None):
