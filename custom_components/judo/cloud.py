@@ -14,11 +14,12 @@ for i-soft SAFE+).
 import asyncio
 import hashlib
 import logging
+import time
 from typing import Any
 
 import aiohttp
 
-from .const import CLOUD_BASE_URL, REQUEST_TIMEOUT
+from .const import CLOUD_BASE_URL, CLOUD_RELOGIN_BACKOFF_S, REQUEST_TIMEOUT
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,6 +67,8 @@ class JudoCloud:
         self._session = session
         self._token: str | None = None
         self._lock = asyncio.Lock()
+        # When an error answer last caused a fresh login (monotonic seconds).
+        self._relogin_at: float | None = None
 
     async def _get(self, url: str, params: dict[str, str], what: str) -> Any:
         """GET one interface URL and return the decoded JSON."""
@@ -115,16 +118,26 @@ class JudoCloud:
     async def get_state(self) -> dict[str, Any]:
         """Fetch the cloud device-data payload and return the parsed values.
 
-        On stale/expired tokens this transparently re-logs in once.
+        On stale/expired tokens this transparently re-logs in once. While
+        errors persist, it logs in again at most every CLOUD_RELOGIN_BACKOFF_S.
         """
         async with self._lock:
             token = await self._ensure_token()
             payload = await self._request_device_data(token)
 
-            if isinstance(payload, dict) and payload.get("status") == "error":
-                # The expired-token text is not documented; any error gets
-                # one fresh token before it counts.
+            now = time.monotonic()
+            if (
+                isinstance(payload, dict)
+                and payload.get("status") == "error"
+                and (
+                    self._relogin_at is None
+                    or now - self._relogin_at >= CLOUD_RELOGIN_BACKOFF_S
+                )
+            ):
+                # The expired-token text is not documented; an error gets one
+                # fresh token before it counts.
                 _LOGGER.debug("cloud answered with an error, logging in again")
+                self._relogin_at = now
                 self._token = None
                 token = await self._login()
                 payload = await self._request_device_data(token)
@@ -133,6 +146,7 @@ class JudoCloud:
                 status = payload.get("status") if isinstance(payload, dict) else None
                 raise JudoCloudError(f"unexpected cloud response (status {status!r})")
 
+            self._relogin_at = None
             return _parse_state(payload)
 
 

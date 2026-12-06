@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import re
+from unittest.mock import patch
 
 import pytest
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
@@ -207,3 +208,26 @@ async def test_timeout_is_a_cloud_error(
     aioclient_mock.get(re.compile("myjudo"), exc=TimeoutError())
     with pytest.raises(JudoCloudError, match="timed out"):
         await make_cloud(hass).get_state()
+
+
+async def test_lasting_errors_log_in_again_at_most_every_30_minutes(
+    hass: HomeAssistant, cloud: FakeCloud
+) -> None:
+    """A persisting error does not cause a login every cycle (M7)."""
+    clock = [1000.0]
+    client = make_cloud(hass)
+    cloud.payload = {"status": "error", "data": "maintenance"}
+    with patch("custom_components.judo.cloud.time.monotonic", lambda: clock[0]):
+        for minutes, logins in ((0, 2), (5, 2), (25, 2), (30, 3), (35, 3)):
+            clock[0] = 1000.0 + minutes * 60
+            with pytest.raises(JudoCloudError):
+                await client.get_state()
+            assert cloud.logins == logins, minutes
+        # Once the cloud answers again, the next expiry renews at once.
+        cloud.payload = cloud_payload()
+        clock[0] += 60
+        await client.get_state()
+        cloud.expire_next = True
+        clock[0] += 60
+        await client.get_state()
+        assert cloud.logins == 4
