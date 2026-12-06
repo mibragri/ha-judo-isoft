@@ -1,0 +1,107 @@
+rules:
+  # Bronze
+  action-setup:
+    status: exempt
+    comment: The integration does not register actions (services).
+  appropriate-polling:
+    status: done
+    comment: |
+      Every 5 minutes. The module only honours one request about every 11 s,
+      so one cycle of about ten reads takes about two minutes.
+  brands:
+    status: done
+    comment: Own artwork in custom_components/judo/brand/.
+  common-modules:
+    status: done
+    comment: coordinator.py and entity.py (CoordinatorEntity base for all platforms).
+  config-flow-test-coverage: done
+  config-flow: done
+  dependency-transparency:
+    status: done
+    comment: No requirements; the clients for the module and myjudo.eu are part of the integration.
+  docs-actions:
+    status: exempt
+    comment: The integration does not register actions (services).
+  docs-conditions:
+    status: exempt
+    comment: The integration does not provide conditions.
+  docs-high-level-description: done
+  docs-installation-instructions: done
+  docs-removal-instructions: done
+  docs-triggers:
+    status: exempt
+    comment: The integration does not provide triggers.
+  entity-event-setup:
+    status: exempt
+    comment: Entities do not subscribe to events; the switch only restores its state.
+  entity-unique-id: done
+  has-entity-name: done
+  runtime-data: done
+  test-before-configure: done
+  test-before-setup:
+    status: done
+    comment: |
+      Setup reads the device type (one request) and raises ConfigEntryNotReady
+      or ConfigEntryAuthFailed; the full first refresh, which takes about two
+      minutes because of the module's rate limit, runs in the background.
+  unique-config-entry: done
+  # Silver
+  action-exceptions:
+    status: done
+    comment: Buttons and the switch raise a translated HomeAssistantError when a write fails.
+  config-entry-unloading: done
+  docs-configuration-parameters: done
+  docs-installation-parameters: done
+  entity-unavailable: done
+  integration-owner: done
+  log-when-unavailable:
+    status: done
+    comment: |
+      The coordinator logs once when the module becomes unavailable and once
+      when it is back; a rejected cloud login logs once and raises a repair issue.
+  parallel-updates: done
+  reauthentication-flow: done
+  test-coverage:
+    status: done
+    comment: 100 % line and branch coverage, enforced in CI.
+  # Gold
+  devices: done
+  diagnostics: done
+  discovery:
+    status: exempt
+    comment: |
+      The connectivity module announces no service (no mDNS/SSDP), and its
+      network interface has no documented MAC prefix that DHCP discovery
+      could match.
+  discovery-update-info:
+    status: exempt
+    comment: No discovery (see discovery).
+  docs-data-update: done
+  docs-examples: done
+  docs-known-limitations: done
+  docs-supported-devices: done
+  docs-supported-functions: done
+  docs-troubleshooting: done
+  docs-use-cases: done
+  dynamic-devices:
+    status: exempt
+    comment: One config entry is one unit; there are no devices to add later.
+  entity-category: done
+  entity-device-class: done
+  entity-disabled-by-default: done
+  entity-translations: done
+  exception-translations: done
+  icon-translations: done
+  reconfiguration-flow: done
+  repair-issues:
+    status: done
+    comment: myjudo.eu rejecting the cloud credentials raises a repair issue.
+  stale-devices:
+    status: exempt
+    comment: One config entry is one unit; the device goes with the entry.
+  # Platinum
+  async-dependency: done
+  inject-websession: done
+  strict-typing:
+    status: done
+    comment: mypy --strict is enforced in CI.

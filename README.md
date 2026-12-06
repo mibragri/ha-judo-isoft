@@ -12,26 +12,52 @@ Home Assistant custom component for **JUDO water softeners** (i-soft, i-soft K, 
 
 | Area | Entities |
 |---|---|
-| **Consumption** | Total water (m³), Soft water (m³), Daily consumption (L) |
-| **Plant** | Salt level (g), Salt range (days), Target water hardness (°dH), Operating time |
-| **Status** | Connected / connection lost (binary sensor) |
-| **Actions** | Start regeneration (button) |
-| **Switches** | Leakage protection, Vacation mode |
-| **Diagnostic** | Installation date, Days in service (with your own commissioning date), device info (type, serial, software version) |
-| **Cloud (optional)** | Live flow (L/h), Input water hardness (°dH), Regeneration count, Battery-backup level, Days until maintenance, Status text |
+| **Consumption** | Total water (m³), Soft water (m³), Daily water consumption (L) |
+| **Plant** | Salt range (days), Days in service (with your own commissioning date) |
+| **Buttons** | Start regeneration, Activate leakage protection, Deactivate leakage protection |
+| **Switch** | Vacation mode |
+| **Diagnostic** | Connected, Target water hardness (°dH), Salt storage capacity (kg), Salt warning threshold (days), Service contact, Installation date, Operating time; device info (model, serial number, software version) |
+| **Cloud (optional)** | Live flow (L/h), Input water hardness (°dH), Regenerations, Battery backup (%), Days until maintenance, Status |
+
+*Operating time* and, without a commissioning date, *Installation date* are disabled by default because the device's own values are not reliable (see [Known firmware quirks](#known-firmware-quirks-v2023)); you can enable them under the entity's settings.
 
 UI translations: **English** and **German**.
 
+## Use cases
+
+- See the daily and long-term water consumption in the energy dashboard (the *Total water* sensor is a water meter with plausibility filtering).
+- Get a notification when the salt runs low, for example when *Salt range* drops below 7 days.
+- Close the water supply (*Activate leakage protection*) from an automation, for example when a leak sensor reports water.
+- Switch the unit to vacation mode with your presence or holiday calendar.
+
+### Example automation
+
+```yaml
+automation:
+  - alias: "Water softener: salt is running low"
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.judo_i_soft_k_salt_range
+        below: 7
+    actions:
+      - action: notify.notify
+        data:
+          message: "Refill the salt of the water softener ({{ trigger.to_state.state }} days left)."
+```
+
+Entity ids depend on your device's name; look them up under *Settings → Devices & services → JUDO*.
+
 ## How it works
 
-- A single **`DataUpdateCoordinator`** fetches every value once per cycle; entities read from a shared in-memory snapshot.
-- **API throttling**: the connectivity module silently drops back-to-back requests. The integration serializes calls and enforces an **11 s minimum gap** between them.
+- A single **`DataUpdateCoordinator`** fetches every value **every 5 minutes**; entities read from a shared in-memory snapshot. The optional cloud values are fetched in the same cycle.
+- **API throttling**: the connectivity module silently drops back-to-back requests. The integration serializes calls and enforces an **11 s minimum gap** between them, also across the setup dialogs, so a full cycle takes about two minutes. When Home Assistant starts, the entities appear at once and fill in while the first cycle runs.
 - **HTTP only**: firmware V2023+ permanently redirects HTTPS to the HTTP root.
 - **Plausibility filters** for fields that ship junk on some models (e.g. installation date on i-soft K).
+- **Counters are checked before they are published.** Total water, soft water and regenerations feed Home Assistant's long-term statistics, where one bad read would add the whole meter reading. A reading is accepted only when it lies between the last accepted value and what the counter can have gained since (6 m³/h for water). A lower reading or a larger jump is published only when the next reading confirms it, so a real counter restart or module replacement shows up one cycle later.
 
 ## Requirements
 
-- Home Assistant **2025.1** or newer
+- Home Assistant **2025.5** or newer
 - JUDO Connectivity Module (P/N 2202271) on your home network, reachable over HTTP
 - Initial Wi-Fi/LAN setup of the module already done via the JUDO app or web UI (see below)
 
@@ -58,8 +84,19 @@ UI translations: **English** and **German**.
 | **IP address / hostname** | – | The connectivity module's address on your LAN |
 | **Username** | `admin` | API user on the module |
 | **Password** | `Connectivity` | Default password — **change this on the module itself!** |
+| **myjudo.eu account** | – | Optional, see [cloud relay](#optional-cloud-relay-myjudoeu) |
+| **myjudo.eu password** | – | Required when an account is entered |
+| **Commissioning date** | – | Optional, also available later under **Configure** (see below) |
 
-If the module's IP changes (DHCP rotation), use the integration's **Reconfigure** option — no need to delete and re-add.
+**Options** (*Settings → Devices & services → JUDO → Configure*):
+
+| Option | Description |
+|---|---|
+| **Commissioning date** | The date your unit was installed. The *Installation date* sensor then shows it, and a *Days in service* sensor counts from it. Clear the field to remove it. |
+
+**Changing the connection:** if the module's IP changes (DHCP rotation) or you change a password, use the integration's **Reconfigure** option — no need to delete and re-add. Password fields stay empty there; leave them blank to keep the stored passwords. If the address now answers with a different unit, Reconfigure refuses it; add that unit as a new device instead.
+
+**Rejected credentials:** when the module answers with *401 Unauthorized*, Home Assistant asks you to sign in again (*Settings → Devices & services*, "Reconfigure required"). When myjudo.eu rejects the cloud credentials, a repair issue appears under *Settings → System → Repairs*; the local values keep working, and the issue disappears once working credentials are entered via Reconfigure.
 
 ### Optional: cloud relay (myjudo.eu)
 
@@ -73,6 +110,35 @@ The two cloud fields in the form are optional. Leave them blank to run the integ
 - **Status** — one of *Normal*, *Regenerating*, *Valve locked*, *Leakage protection* (state values `normal`, `regenerating`, `valve_locked`, `leakage_protection`)
 
 Credentials are stored in Home Assistant's config entry (in plain text in `.storage/core.config_entries`, like every integration's credentials; protect your configuration directory and backups accordingly). The cloud API is called over HTTPS, and only the MD5 hash of the password is sent (the cloud API itself accepts only the hash). Sessions auto-renew on token expiry. When you reconfigure the integration, password fields stay empty: leave them blank to keep the stored password.
+
+## Removal
+
+1. *Settings → Devices & services → JUDO →* three-dot menu → **Delete**. This removes the device, its entities and the integration's stored counters.
+2. If you installed via HACS and no longer need the integration: HACS → *JUDO Water Treatment* → three-dot menu → **Remove**, then restart Home Assistant.
+
+Long-term statistics of the removed entities stay in the recorder database until you delete them under *Developer tools → Statistics*.
+
+## Troubleshooting
+
+- **All entities unavailable, *Connected* is off:** the module does not answer. Check that its IP address has not changed (DHCP) and use **Reconfigure** if it has. Opening the module's web interface at the same time can trip its rate limit; close it and wait one cycle.
+- **Setup stays at "Retrying setup":** Home Assistant could not reach the module when it started; it retries automatically.
+- **Cloud sensors unavailable:** myjudo.eu did not answer in the last cycle, or rejected the credentials (see *Repairs*). Local sensors are not affected.
+- **Diagnostics:** *Settings → Devices & services → JUDO →* three-dot menu → **Download diagnostics**. Addresses, credentials, the device number and the service contact are removed from the file; please attach it to bug reports.
+- **Debug logging:** add `custom_components.judo: debug` under `logger: logs:` in `configuration.yaml`.
+
+## Upgrading to 0.3.0
+
+Existing installations are migrated automatically when Home Assistant starts; entities, entity ids and history are kept.
+
+- Earlier versions registered every unit under the same device identifier. Each unit now has its own device, identified by its device number, with model, serial number and software version. The device keeps its area; its name becomes "JUDO" plus the model.
+- The commissioning date moves from the connection settings to the integration's options (**Configure**).
+- *Status* reports the states `normal`, `regenerating`, `valve_locked` and `leakage_protection` (earlier: texts with spaces).
+- *Operating time* is a number (a duration) instead of the text "Xd Yh Zmin".
+- The status sensor's debug attributes (`index_792_hex` and others) moved to the diagnostics download.
+
+## Quality
+
+The integration follows Home Assistant's [integration quality scale](https://developers.home-assistant.io/docs/core/integration-quality-scale/) up to Gold; the status of every rule, with the reason where a rule does not apply, is in [`custom_components/judo/quality_scale.yaml`](custom_components/judo/quality_scale.yaml). The tests cover every line and branch and run against the oldest supported Home Assistant release and a current one; the code is checked with ruff (Home Assistant core's rules), `ruff format` and `mypy --strict`.
 
 ## Connectivity module first-time setup
 
@@ -93,9 +159,9 @@ If the module is brand new and not yet on your network:
 - **Rate limit**: requests less than ~10 s apart return empty bodies. The integration enforces an 11 s gap.
 - **Installation date** (`/api/rest/0E00`) returns junk on some models (e.g. i-soft K). Values outside `[2000, now+1d]` are discarded → sensor stays `unknown`.
 - **Salt level** (`/api/rest/5600`) is 4 bytes total: bytes 0–1 are weight in grams (big-endian), bytes 2–3 are remaining range in days (little-endian).
-- **Operating time** (`/api/rest/2500`) and **installation date** (`/api/rest/0E00`) do **not** reflect when you installed the unit. `operating_time` in days is exactly the calendar-day delta between today and `installation_date`, so only one of the two is a real value and the other is derived, and `installation_date` can be off by years. Why a unit reports that particular date is unknown. It is not a firmware build date: the value stayed the same across a firmware update of both the control unit and the connectivity module. If you want the time since installation, enter your commissioning date in the integration's settings (*Reconfigure*). The *Installation date* sensor then shows that date, and a *Days in service* sensor counts from it.
-- **Day statistics** (`/api/rest/FB00…`) are not reliable while the day is still running: the sum of its 3-hour slots can drop back during the day. The *Daily water consumption* sensor is therefore counted from the total counter: litres since midnight in Home Assistant's time zone. The count is stored, so a restart does not reset it, and water used while the module was unreachable is added once it answers again. A counter reading lower than the previous one is taken as a counter restart only if the next reading is lower as well; a single low reading is ignored.
-- **Write actions** (regeneration, leakage protection toggle, vacation mode) don't return a confirmed switch state. The integration caches the last requested state locally.
+- **Operating time** (`/api/rest/2500`) and **installation date** (`/api/rest/0E00`) do **not** reflect when you installed the unit. `operating_time` in days is exactly the calendar-day delta between today and `installation_date`, so only one of the two is a real value and the other is derived, and `installation_date` can be off by years. Why a unit reports that particular date is unknown. It is not a firmware build date: the value stayed the same across a firmware update of both the control unit and the connectivity module. If you want the time since installation, enter your commissioning date in the integration's options (*Configure*). The *Installation date* sensor then shows that date, and a *Days in service* sensor counts from it.
+- **Day statistics** (`/api/rest/FB00…`) are not reliable while the day is still running: the sum of its 3-hour slots can drop back during the day. The *Daily water consumption* sensor is therefore counted from the total counter: litres since midnight in Home Assistant's time zone. The count is stored, so a restart does not reset it, and water used while the module was unreachable is added once it answers again. It uses the same plausibility check as the counters: a single low or implausibly high reading is ignored.
+- **Write actions** (regeneration, leakage protection, vacation mode) have no read-back on the local API. A write the module refuses is reported as an error; the vacation switch shows the last requested state (marked as assumed) and keeps it across restarts.
 - **Water counters are litres, not millilitres.** `/api/rest/2800` (total) and `/api/rest/2900` (soft) return a 4-byte little-endian counter in litres; divide by 1000 for m³. Versions 0.2.2–0.2.4 divided by 1,000,000 and reported everything 1000× too low — fixed in 0.2.5. Verified two ways: over complete days the counter rises by about as many units as the day statistics (`FB00`) report in litres, and the raw value divided by 1000 matches the m³ figure shown in the JU-Control app.
 - **Absolute counter values carry an offset on some units**, and this is a device trait, not a bug. Such a unit reports far more total water than it can have treated since it was installed, and the vendor app shows the identical figure. The same applies to the regeneration and maintenance counters. The offset is a constant pedestal: it cancels out in `total_water − soft_water`, which leaves only the bypass (hard) water, and that difference is plausible for the time in service. **Consumption rates are unaffected.** If you want a counter starting from your own commissioning date, put a [`utility_meter`](https://www.home-assistant.io/integrations/utility_meter/) helper on top of the sensor.
 
