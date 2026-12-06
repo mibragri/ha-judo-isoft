@@ -44,34 +44,83 @@
   },
   "entity": {
     "sensor": {
-      "target_hardness": { "name": "Target water hardness" },
-      "salt_storage_mass": { "name": "Salt storage capacity" },
-      "salt_range": { "name": "Salt range" },
-      "salt_warning_threshold": { "name": "Salt warning threshold" },
-      "total_water": { "name": "Total water" },
-      "soft_water": { "name": "Soft water" },
-      "operating_time": { "name": "Operating time" },
-      "daily_water": { "name": "Daily water consumption" },
-      "installation_date": { "name": "Installation date" },
-      "days_in_service": { "name": "Days in service" },
-      "service_contact": { "name": "Service contact" },
-      "live_flow": { "name": "Live flow" },
-      "input_hardness": { "name": "Input water hardness" },
-      "regeneration_count": { "name": "Regenerations" },
-      "battery_backup": { "name": "Battery backup" },
-      "days_until_maintenance": { "name": "Days until maintenance" },
-      "status": { "name": "Status" }
+      "target_hardness": {
+        "name": "Target water hardness"
+      },
+      "salt_storage_mass": {
+        "name": "Salt storage capacity"
+      },
+      "salt_range": {
+        "name": "Salt range"
+      },
+      "salt_warning_threshold": {
+        "name": "Salt warning threshold"
+      },
+      "total_water": {
+        "name": "Total water"
+      },
+      "soft_water": {
+        "name": "Soft water"
+      },
+      "operating_time": {
+        "name": "Operating time"
+      },
+      "daily_water": {
+        "name": "Daily water consumption"
+      },
+      "installation_date": {
+        "name": "Installation date"
+      },
+      "days_in_service": {
+        "name": "Days in service"
+      },
+      "service_contact": {
+        "name": "Service contact"
+      },
+      "live_flow": {
+        "name": "Live flow"
+      },
+      "input_hardness": {
+        "name": "Input water hardness"
+      },
+      "regeneration_count": {
+        "name": "Regenerations"
+      },
+      "battery_backup": {
+        "name": "Battery backup"
+      },
+      "days_until_maintenance": {
+        "name": "Days until maintenance"
+      },
+      "status": {
+        "name": "Status"
+      }
     },
     "binary_sensor": {
-      "connectivity": { "name": "Connected" }
+      "connectivity": {
+        "name": "Connected"
+      }
     },
     "button": {
-      "regeneration": { "name": "Start regeneration" },
-      "leakage_close": { "name": "Activate leakage protection" },
-      "leakage_open": { "name": "Deactivate leakage protection" }
+      "regeneration": {
+        "name": "Start regeneration"
+      },
+      "leakage_close": {
+        "name": "Activate leakage protection"
+      },
+      "leakage_open": {
+        "name": "Deactivate leakage protection"
+      }
     },
     "switch": {
-      "vacation_mode": { "name": "Vacation mode" }
+      "vacation_mode": {
+        "name": "Vacation mode"
+      }
+    }
+  },
+  "exceptions": {
+    "write_failed": {
+      "message": "Writing to the module failed: {error}"
     }
   }
 }

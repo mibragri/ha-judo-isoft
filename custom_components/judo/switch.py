@@ -1,19 +1,13 @@
 """Switch entities (stateful actions)."""
 from __future__ import annotations
 
-import logging
-
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .api import JudoApiError
 from .const import DOMAIN
-from .coordinator import JudoCoordinator
-
-_LOGGER = logging.getLogger(__name__)
-
+from .coordinator import JudoCoordinator, async_write
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -47,19 +41,11 @@ class JudoVacationModeSwitch(SwitchEntity):
         return self._is_on
 
     async def async_turn_on(self, **kwargs) -> None:
-        try:
-            await self._coordinator.api.set_vacation_mode(True)
-        except JudoApiError as err:
-            _LOGGER.error("enabling vacation mode failed: %s", err)
-            return
+        await async_write(self._coordinator.api.set_vacation_mode(True))
         self._is_on = True
         self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs) -> None:
-        try:
-            await self._coordinator.api.set_vacation_mode(False)
-        except JudoApiError as err:
-            _LOGGER.error("disabling vacation mode failed: %s", err)
-            return
+        await async_write(self._coordinator.api.set_vacation_mode(False))
         self._is_on = False
         self.async_write_ha_state()
