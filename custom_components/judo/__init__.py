@@ -101,12 +101,15 @@ def _enable_installation_date(hass: HomeAssistant, entry: JudoConfigEntry) -> No
     the user disabled stays disabled.
     """
     ent_reg = er.async_get(hass)
-    for registered in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
-        if (
-            registered.unique_id == f"{entry.entry_id}_installation_date"
-            and registered.disabled_by is er.RegistryEntryDisabler.INTEGRATION
-        ):
-            ent_reg.async_update_entity(registered.entity_id, disabled_by=None)
+    entity_id = ent_reg.async_get_entity_id(
+        Platform.SENSOR, DOMAIN, f"{entry.entry_id}_installation_date"
+    )
+    registered = ent_reg.async_get(entity_id) if entity_id else None
+    if (
+        registered is not None
+        and registered.disabled_by is er.RegistryEntryDisabler.INTEGRATION
+    ):
+        ent_reg.async_update_entity(registered.entity_id, disabled_by=None)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> bool:
