@@ -22,9 +22,10 @@ from homeassistant.const import (
     STATE_UNKNOWN,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import device_registry as dr, issue_registry as ir
 
 from .conftest import (
+    DEVICE_NUMBER,
     HOST,
     SCAN,
     FakeCloud,
@@ -339,3 +340,24 @@ async def test_an_answer_resets_the_empty_count(
     await next_cycle(hass, freezer)
     await next_cycle(hass, freezer)
     assert judo.reads.count("2500") == 6
+
+
+async def test_empty_answers_count_only_in_cycles_that_succeed(
+    hass: HomeAssistant, judo: FakeJudo, freezer: FrozenDateTimeFactory
+) -> None:
+    """A module answering everything empty (rate limit) marks nothing unsupported (V-1)."""
+    judo.registers["0100"] = ""
+    judo.registers["5100"] = ""  # mandatory: every cycle fails
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    await next_cycle(hass, freezer)
+    await next_cycle(hass, freezer)
+    assert not entry.runtime_data.last_update_success
+    judo.registers |= {"0100": "000104", "5100": "0F00"}
+    await next_cycle(hass, freezer)
+    assert entry.runtime_data.last_update_success
+    assert judo.reads.count("0100") == 4
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, identifiers={(DOMAIN, DEVICE_NUMBER)}
+    )
+    assert device.sw_version == "4.01"
