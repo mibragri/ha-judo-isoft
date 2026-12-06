@@ -145,6 +145,9 @@
     },
     "invalid_auth": {
       "message": "The connectivity module rejected the username or password."
+    },
+    "cannot_connect": {
+      "message": "The connectivity module does not answer: {error}"
     }
   },
   "issues": {
