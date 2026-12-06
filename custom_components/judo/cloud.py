@@ -19,6 +19,7 @@ from typing import Any
 
 import aiohttp
 
+from .api import le_int
 from .const import CLOUD_BASE_URL, CLOUD_RELOGIN_BACKOFF_S, REQUEST_TIMEOUT
 
 _LOGGER = logging.getLogger(__name__)
@@ -156,10 +157,10 @@ def _is_rejection(payload: dict[str, Any]) -> bool:
 # --- parser -----------------------------------------------------------------
 
 
-def _le_int(hexstr: str, start: int, end: int) -> int | None:
-    """Parse a little-endian unsigned integer from a hex sub-string."""
+def _le_slice(hexstr: str, start: int, end: int) -> int | None:
+    """The little-endian unsigned integer in hexstr[start:end]; None if not hex."""
     try:
-        return int.from_bytes(bytes.fromhex(hexstr[start:end]), "little")
+        return le_int(hexstr[start:end])
     except ValueError:
         return None
 
@@ -193,28 +194,28 @@ def _parse_state(payload: dict[str, Any]) -> dict[str, Any]:
     # Maintenance interval
     h = _index_data(payload, 7)
     if h is not None:
-        hours = _le_int(h, 0, 4)
+        hours = _le_slice(h, 0, 4)
         if hours is not None:
             result["days_until_maintenance"] = int(hours / 24)
 
     # Battery backup
     h = _index_data(payload, 93)
     if h is not None and len(h) >= 8:
-        result["battery_backup_percent"] = _le_int(h, 6, 8)
+        result["battery_backup_percent"] = _le_slice(h, 6, 8)
 
     # Live readings
     h = _index_data(payload, 790)
     if h is not None and len(h) >= 56:
-        result["live_flow_l_per_h"] = _le_int(h, 34, 38)
-        ih = _le_int(h, 54, 56)
+        result["live_flow_l_per_h"] = _le_slice(h, 34, 38)
+        ih = _le_slice(h, 54, 56)
         if ih is not None:
             result["input_hardness_dh"] = ih
 
     # Regeneration
     h = _index_data(payload, 791)
     if h is not None and len(h) >= 66:
-        result["regeneration_count"] = _le_int(h, 62, 66)
-        active = _le_int(h, 2, 4)
+        result["regeneration_count"] = _le_slice(h, 62, 66)
+        active = _le_slice(h, 2, 4)
         if active is not None:
             result["regeneration_active"] = bool(active & 0x0F)
 
@@ -222,11 +223,11 @@ def _parse_state(payload: dict[str, Any]) -> dict[str, Any]:
     h = _index_data(payload, 792)
     if h is not None and len(h) >= 40:
         result["index_792_hex"] = h
-        wl = _le_int(h, 2, 4)
+        wl = _le_slice(h, 2, 4)
         if wl is not None:
             result["water_lock_raw"] = wl
             result["water_lock_active"] = wl > 0
-        hm = _le_int(h, 38, 40)
+        hm = _le_slice(h, 38, 40)
         if hm is not None:
             result["holiday_mode_raw"] = hm
 

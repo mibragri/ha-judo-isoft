@@ -6,22 +6,15 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .cloud import JudoCloud
 from .commissioning import parse_date
-from .const import (
-    CONF_CLOUD_PASSWORD,
-    CONF_CLOUD_USER,
-    CONF_COMMISSIONING_DATE,
-    CONF_MODEL,
-    DOMAIN,
-)
+from .const import CONF_COMMISSIONING_DATE, CONF_MODEL, DOMAIN
 from .coordinator import (
     LEGACY_MODEL,
     JudoConfigEntry,
     JudoCoordinator,
     async_get_api,
+    async_get_cloud,
     day_store,
     device_is_shared,
     device_number,
@@ -54,20 +47,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> bool
     counters keep guarding the next readings. Rejected credentials start a
     reauthentication from the refresh.
     """
-    api = async_get_api(hass, entry.data)
-    cloud: JudoCloud | None = None
-    if entry.data.get(CONF_CLOUD_USER) and entry.data.get(CONF_CLOUD_PASSWORD):
-        cloud = JudoCloud(
-            username=entry.data[CONF_CLOUD_USER],
-            password=entry.data[CONF_CLOUD_PASSWORD],
-            session=async_get_clientsession(hass),
-        )
     coordinator = JudoCoordinator(
         hass,
         entry,
-        api,
+        async_get_api(hass, entry.data),
         model=_known_model(hass, entry),
-        cloud=cloud,
+        cloud=async_get_cloud(hass, entry.data),
         commissioning_date=parse_date(entry.options.get(CONF_COMMISSIONING_DATE)),
     )
     entry.runtime_data = coordinator
