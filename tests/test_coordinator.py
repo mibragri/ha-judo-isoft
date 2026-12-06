@@ -153,7 +153,7 @@ async def test_rejected_cloud_credentials_raise_one_repair_issue(
     assert state(hass, entry, "sensor", "live_flow").state == "120"
 
 
-@pytest.mark.parametrize("register", ["0100", "0E00", "5700", "5800"])
+@pytest.mark.parametrize("register", ["0100", "0E00", "5700", "5800", "2500"])
 async def test_rejected_credentials_on_any_read_start_reauthentication(
     hass: HomeAssistant, judo: FakeJudo, register: str
 ) -> None:
@@ -192,3 +192,27 @@ async def test_unreachable_module_fails_the_cycle_at_the_first_read(
     await next_cycle(hass, freezer)
     assert judo.reads[reads:] == ["0100"]
     assert state(hass, entry, "binary_sensor", "connectivity").state == "off"
+
+
+@pytest.mark.usefixtures("entity_registry_enabled_by_default")
+async def test_unsupported_operating_time_leaves_the_other_values(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """Operating time is optional: an empty answer only leaves it unknown (J3-3)."""
+    judo.registers["2500"] = ""
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    assert entry.runtime_data.last_update_success
+    assert state(hass, entry, "sensor", "operating_time").state == STATE_UNKNOWN
+    assert state(hass, entry, "sensor", "salt_range").state == "120"
+
+
+async def test_optional_read_without_answer_ends_the_cycle(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """A module that stops answering at an optional read is not asked again (J3-9)."""
+    judo.broken.add("5700")
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    assert not entry.runtime_data.last_update_success
+    assert judo.reads[-1] == "5700"

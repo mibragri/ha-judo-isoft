@@ -1,6 +1,6 @@
 """DataUpdateCoordinator for the JUDO integration."""
 
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import logging
@@ -31,6 +31,12 @@ from .const import (
     DOMAIN,
     MAX_REGENERATIONS_PER_S,
     MAX_WATER_L_PER_S,
+    REG_DEVICE_TYPE,
+    REG_INSTALLATION_DATE,
+    REG_OPERATING_HOURS,
+    REG_SALT_WARNING_DAYS,
+    REG_SERVICE_CONTACT,
+    REG_SW_VERSION,
 )
 from .daily import Counter, Ledger, advance, step
 
@@ -183,10 +189,11 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         self.commissioning_date = commissioning_date
         self.model = model
         self.device_number = device_number(config_entry)
-        # Read once; retried every cycle until the read succeeded.
+        # Read once; retried every cycle until the register answered.
         self._software_version: str | None = None
         self._installation_date: datetime | None = None
-        self._installation_date_read = False
+        # Registers that gave a value (see _optional).
+        self._answered: set[str] = set()
         self._store = day_store(hass, config_entry.entry_id)
         self._ledger: Ledger | None = None
         self._save_scheduled = False
@@ -251,52 +258,52 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         if self._ledger is not None:
             await self._store.async_save(self._ledger_data())
 
+    async def _optional[T](
+        self, register: str, read: Callable[[], Awaitable[T]]
+    ) -> T | None:
+        """Read a value the cycle can do without; None when there is none.
+
+        Auth and connection errors still end the cycle: the module did not
+        answer at all, and every remaining read would time out as well.
+        """
+        try:
+            value = await read()
+        except (JudoApiAuthError, JudoApiConnectionError):
+            raise
+        except JudoApiError as err:
+            _LOGGER.debug("no value from register %s: %s", register, err)
+            return None
+        self._answered.add(register)
+        return value
+
+    def _update_device(self, **changes: Any) -> None:
+        """Store newly read device info; the entities registered the device."""
+        dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self.config_entry.entry_id,
+            identifiers={(DOMAIN, self.device_number)},
+            **changes,
+        )
+
     async def _load_static(self) -> None:
-        """Read the device info that does not change, until each read succeeded."""
+        """Read the device info that does not change, until each read answered."""
         if self.model is None:
-            try:
-                _, model = await self.api.get_device_type()
-            except (JudoApiAuthError, JudoApiConnectionError):
-                # No answer at all: end the cycle now instead of waiting
-                # for every remaining read to time out.
-                raise
-            except JudoApiError as err:
-                _LOGGER.debug("device type unavailable: %s", err)
-            else:
-                self.model = model
-                dr.async_get(self.hass).async_get_or_create(
-                    config_entry_id=self.config_entry.entry_id,
-                    identifiers={(DOMAIN, self.device_number)},
-                    model=model,
-                    name=self._device_name,
-                )
-        if self._software_version is None:
-            try:
-                self._software_version = await self.api.get_software_version()
-            except (JudoApiAuthError, JudoApiConnectionError):
-                # No answer at all: end the cycle now instead of waiting
-                # for every remaining read to time out.
-                raise
-            except JudoApiError as err:
-                _LOGGER.debug("software version unavailable: %s", err)
-            else:
-                # The entities registered the device before the first refresh.
-                dr.async_get(self.hass).async_get_or_create(
-                    config_entry_id=self.config_entry.entry_id,
-                    identifiers={(DOMAIN, self.device_number)},
-                    sw_version=self._software_version,
-                )
-        if not self._installation_date_read:
-            try:
-                self._installation_date = await self.api.get_installation_date()
-            except (JudoApiAuthError, JudoApiConnectionError):
-                # No answer at all: end the cycle now instead of waiting
-                # for every remaining read to time out.
-                raise
-            except JudoApiError as err:
-                _LOGGER.debug("installation date unavailable: %s", err)
-            else:
-                self._installation_date_read = True
+            device_type = await self._optional(
+                REG_DEVICE_TYPE, self.api.get_device_type
+            )
+            if device_type is not None:
+                self.model = device_type[1]
+                self._update_device(model=self.model, name=self._device_name)
+        if REG_SW_VERSION not in self._answered:
+            version = await self._optional(
+                REG_SW_VERSION, self.api.get_software_version
+            )
+            if version is not None:
+                self._software_version = version
+                self._update_device(sw_version=version)
+        if REG_INSTALLATION_DATE not in self._answered:
+            self._installation_date = await self._optional(
+                REG_INSTALLATION_DATE, self.api.get_installation_date
+            )
 
     async def _async_update_data(self) -> JudoData:
         data = JudoData(commissioning_date=self.commissioning_date)
@@ -308,21 +315,17 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
             await self._load_static()
             data.target_hardness = await self.api.get_target_hardness()
             salt = await self.api.get_salt()
-            try:
-                data.salt_warning_days = await self.api.get_salt_warning_days()
-            except JudoApiAuthError:
-                raise
-            except JudoApiError:
-                data.salt_warning_days = None
-            try:
-                data.service_contact = await self.api.get_service_contact()
-            except JudoApiAuthError:
-                raise
-            except JudoApiError:
-                data.service_contact = None
+            data.salt_warning_days = await self._optional(
+                REG_SALT_WARNING_DAYS, self.api.get_salt_warning_days
+            )
+            data.service_contact = await self._optional(
+                REG_SERVICE_CONTACT, self.api.get_service_contact
+            )
             total_l = await self.api.get_total_water_l()
             soft_l = await self.api.get_soft_water_l()
-            operating = await self.api.get_operating_time()
+            operating = await self._optional(
+                REG_OPERATING_HOURS, self.api.get_operating_time
+            )
         except JudoApiAuthError as err:
             # Starts the reauthentication flow.
             raise ConfigEntryAuthFailed(
@@ -339,9 +342,12 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         data.installation_date = self._installation_date
         data.salt_storage_mass_kg = salt["storage_mass_g"] / 1000
         data.salt_range_days = salt["range_days"]
-        data.operating_minutes = (
-            operating["days"] * 1440 + operating["hours"] * 60 + operating["minutes"]
-        )
+        if operating is not None:
+            data.operating_minutes = (
+                operating["days"] * 1440
+                + operating["hours"] * 60
+                + operating["minutes"]
+            )
 
         # Only plausible counter values are published (see daily.py).
         ledger = await self._load_ledger()
