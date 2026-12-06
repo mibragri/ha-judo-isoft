@@ -47,8 +47,8 @@ _DEVICE_DATA_URL = (
 class JudoCloud:
     """Async client for the myjudo.eu cloud relay.
 
-    Tokens are obtained on first use and refreshed transparently when the
-    backend returns ``status=error / data=login failed``.
+    Tokens are obtained on first use. When the backend answers a request
+    with status=error, the client logs in once more and repeats it.
 
     The password hash and the token travel in the query string. Error
     messages therefore never include a URL or an aiohttp exception text.
@@ -93,10 +93,16 @@ class JudoCloud:
         payload = await self._get(
             _LOGIN_URL, {"user": self._user, "password": self._pw_md5}, "login"
         )
-        if not isinstance(payload, dict) or "token" not in payload:
-            # The server returns status=error / data="login failed" on bad creds.
+        if not isinstance(payload, dict):
+            raise JudoCloudError("login: unexpected answer")
+        if payload.get("token"):
+            token = str(payload["token"])
+        elif _is_rejection(payload):
             raise JudoCloudAuthError("login rejected by myjudo.eu")
-        token = str(payload["token"])
+        else:
+            raise JudoCloudError(
+                f"login: no token (status {payload.get('status')!r})"
+            )
         _LOGGER.debug("cloud login successful")
         self._token = token
         return token
@@ -118,12 +124,10 @@ class JudoCloud:
             token = await self._ensure_token()
             payload = await self._request_device_data(token)
 
-            if (
-                isinstance(payload, dict)
-                and payload.get("status") == "error"
-                and payload.get("data") == "login failed"
-            ):
-                _LOGGER.debug("cloud token expired, re-logging in")
+            if isinstance(payload, dict) and payload.get("status") == "error":
+                # The expired-token text is not documented; any error gets
+                # one fresh token before it counts.
+                _LOGGER.debug("cloud answered with an error, logging in again")
                 self._token = None
                 token = await self._login()
                 payload = await self._request_device_data(token)
@@ -133,6 +137,13 @@ class JudoCloud:
                 raise JudoCloudError(f"unexpected cloud response (status {status!r})")
 
             return _parse_state(payload)
+
+
+def _is_rejection(payload: dict[str, Any]) -> bool:
+    """Whether a login answer rejects the credentials (status=error / "login failed")."""
+    return payload.get("status") == "error" and "login failed" in str(
+        payload.get("data", "")
+    ).lower()
 
 
 # --- parser -----------------------------------------------------------------
@@ -224,9 +235,9 @@ def _parse_state(payload: dict[str, Any]) -> dict[str, Any]:
     if result.get("regeneration_active"):
         result["status_text"] = "regenerating"
     elif mode_raw == 9 or result.get("water_lock_active"):
-        result["status_text"] = "valve locked"
+        result["status_text"] = "valve_locked"
     elif mode_raw in (3, 5):
-        result["status_text"] = "leakage protection"
+        result["status_text"] = "leakage_protection"
     else:
         result["status_text"] = "normal"
 

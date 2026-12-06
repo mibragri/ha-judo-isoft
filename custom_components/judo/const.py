@@ -22,6 +22,8 @@ CONF_CLOUD_PASSWORD = "cloud_password"
 # Optional: the real commissioning date, because the device's own date is not reliable.
 CONF_COMMISSIONING_DATE = "commissioning_date"
 CLOUD_BASE_URL = "https://www.myjudo.eu"
+# States of the cloud status sensor (see cloud._parse_state).
+STATUS_OPTIONS = ["normal", "regenerating", "valve_locked", "leakage_protection"]
 
 # REST registers (hex strings without leading 0x)
 REG_DEVICE_TYPE = "FF00"

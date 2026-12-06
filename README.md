@@ -70,7 +70,7 @@ The two cloud fields in the form are optional. Leave them blank to run the integ
 - **Regenerations** — total counter
 - **Battery backup** — level of the optional emergency battery module
 - **Days until maintenance**
-- **Status** — derived text (`normal`, `regenerating`, `valve closed`, `vacation`)
+- **Status** — one of *Normal*, *Regenerating*, *Valve locked*, *Leakage protection* (state values `normal`, `regenerating`, `valve_locked`, `leakage_protection`)
 
 Credentials are stored in Home Assistant's config entry (in plain text in `.storage/core.config_entries`, like every integration's credentials; protect your configuration directory and backups accordingly). The cloud API is called over HTTPS, and only the MD5 hash of the password is sent (the cloud API itself accepts only the hash). Sessions auto-renew on token expiry. When you reconfigure the integration, password fields stay empty: leave them blank to keep the stored password.
 

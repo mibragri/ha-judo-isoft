@@ -122,3 +122,71 @@ async def test_errors_and_logs_never_contain_secrets(
     for secret in secrets:
         assert all(secret not in message for message in messages)
         assert secret not in caplog.text
+
+
+async def test_expired_token_is_renewed(hass: HomeAssistant, cloud: FakeCloud) -> None:
+    """'login failed' on device data means the token expired: log in again."""
+    client = make_cloud(hass)
+    await client.get_state()
+    cloud.expire_next = True
+    cloud.login_answer = {"status": "ok", "token": "tok-2"}
+    assert (await client.get_state())["live_flow_l_per_h"] == 120
+    assert cloud.logins == 2
+    assert cloud.urls[-1].query["token"] == "tok-2"
+
+
+async def test_other_errors_renew_once_and_are_not_auth_errors(
+    hass: HomeAssistant, cloud: FakeCloud
+) -> None:
+    """Any error answer gets one fresh token; a lasting error is a cloud error (J13)."""
+    client = make_cloud(hass)
+    cloud.payload = {"status": "error", "data": "Session expired"}
+    with pytest.raises(JudoCloudError) as err:
+        await client.get_state()
+    assert type(err.value) is JudoCloudError
+    assert cloud.logins == 2
+
+
+@pytest.mark.parametrize(
+    ("answer", "status", "auth"),
+    [
+        ({"status": "error", "data": "login failed"}, 200, True),
+        ({"status": "error", "data": "Login failed: wrong password"}, 200, True),
+        ({"status": "error", "data": "database error"}, 200, False),
+        ({"status": "ok"}, 200, False),
+        ("x", 200, False),
+        ({"status": "ok", "token": "t"}, 502, False),
+    ],
+)
+async def test_login_failures_are_mapped(
+    hass: HomeAssistant,
+    cloud: FakeCloud,
+    answer: object,
+    status: int,
+    auth: bool,
+) -> None:
+    """Only a real rejection is an auth error; server trouble is not (J13)."""
+    cloud.login_answer = answer
+    cloud.login_status = status
+    with pytest.raises(JudoCloudError) as err:
+        await make_cloud(hass).get_state()
+    assert isinstance(err.value, JudoCloudAuthError) is auth
+
+
+@pytest.mark.parametrize(
+    ("payload", "status"),
+    [
+        (cloud_payload(), "normal"),
+        (cloud_payload(regenerating=True, mode=9), "regenerating"),
+        (cloud_payload(mode=9), "valve_locked"),
+        (cloud_payload(water_lock=1), "valve_locked"),
+        (cloud_payload(mode=3), "leakage_protection"),
+        (cloud_payload(mode=5), "leakage_protection"),
+    ],
+)
+async def test_status_is_one_of_the_documented_states(
+    hass: HomeAssistant, cloud: FakeCloud, payload: dict, status: str
+) -> None:
+    """The status uses the enum's option keys."""
+    cloud.payload = payload
+    assert (await make_cloud(hass).get_state())["status_text"] == status

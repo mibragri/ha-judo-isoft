@@ -108,7 +108,13 @@
         "name": "Days until maintenance"
       },
       "status": {
-        "name": "Status"
+        "name": "Status",
+        "state": {
+          "normal": "Normal",
+          "regenerating": "Regenerating",
+          "valve_locked": "Valve locked",
+          "leakage_protection": "Leakage protection"
+        }
       }
     },
     "binary_sensor": {

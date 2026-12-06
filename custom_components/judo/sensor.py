@@ -25,7 +25,7 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, STATUS_OPTIONS
 from .coordinator import JudoCoordinator, JudoData
 
 
@@ -192,6 +192,8 @@ CLOUD_SENSORS: tuple[JudoSensorDescription, ...] = (
         cloud=True,
         key="status",
         translation_key="status",
+        device_class=SensorDeviceClass.ENUM,
+        options=STATUS_OPTIONS,
         icon="mdi:information-outline",
         value_fn=lambda d: d.status_text,
         attrs_fn=lambda d: d.cloud_status_attrs,

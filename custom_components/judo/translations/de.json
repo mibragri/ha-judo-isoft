@@ -108,7 +108,13 @@
         "name": "Tage bis Wartung"
       },
       "status": {
-        "name": "Status"
+        "name": "Status",
+        "state": {
+          "normal": "Normal",
+          "regenerating": "Regeneration",
+          "valve_locked": "Ventil gesperrt",
+          "leakage_protection": "Leckageschutz"
+        }
       }
     },
     "binary_sensor": {
