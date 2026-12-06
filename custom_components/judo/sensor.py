@@ -24,6 +24,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, STATUS_OPTIONS
 from .coordinator import JudoCoordinator, JudoData
@@ -121,7 +122,11 @@ SENSORS: tuple[JudoSensorDescription, ...] = (
         device_class=SensorDeviceClass.DATE,
         # The date the user entered wins over the device's own, unreliable one.
         value_fn=lambda d: d.commissioning_date
-        or (d.installation_date.date() if d.installation_date else None),
+        or (
+            dt_util.as_local(d.installation_date).date()
+            if d.installation_date
+            else None
+        ),
     ),
 )
 

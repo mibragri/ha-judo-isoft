@@ -326,7 +326,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
                 }
 
         await self._save_ledger(Ledger(meter, counters))
-        data.last_full_refresh = datetime.now()
+        data.last_full_refresh = dt_util.utcnow()
         return data
 
     @property
