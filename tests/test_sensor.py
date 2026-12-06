@@ -115,7 +115,7 @@ async def test_sensors_without_data_are_unknown(
         assert state(hass, entry, "sensor", key).state == STATE_UNKNOWN
     judo.hold["5100"].set()
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert state(hass, entry, "sensor", "daily_water").state == "0"
+    assert state(hass, entry, "sensor", "salt_range").state == "120"
 
 
 async def test_missing_optional_registers(hass: HomeAssistant, judo: FakeJudo) -> None:
@@ -126,7 +126,7 @@ async def test_missing_optional_registers(hass: HomeAssistant, judo: FakeJudo) -
     await setup_entry(hass, entry)
     assert state(hass, entry, "sensor", "salt_warning_threshold").state == STATE_UNKNOWN
     assert state(hass, entry, "sensor", "service_contact").state == STATE_UNKNOWN
-    assert state(hass, entry, "sensor", "total_water").state == "100.0"
+    assert state(hass, entry, "sensor", "salt_range").state == "120"
 
 
 @pytest.mark.usefixtures("entity_registry_enabled_by_default")

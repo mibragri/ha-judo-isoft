@@ -39,11 +39,12 @@ rules:
   runtime-data: done
   test-before-configure: done
   test-before-setup:
-    status: done
+    status: exempt
     comment: |
-      Setup reads the device type (one request) and raises ConfigEntryNotReady
-      or ConfigEntryAuthFailed; the full first refresh, which takes about two
-      minutes because of the module's rate limit, runs in the background.
+      Deliberately not done. The entry must load while the module is down
+      (Connected shows off, actions report errors, stored counters stay), and
+      one request can wait 11 s for the module's rate limit. The first refresh
+      runs in the background; HTTP 401 there starts reauthentication.
   unique-config-entry: done
   # Silver
   action-exceptions:

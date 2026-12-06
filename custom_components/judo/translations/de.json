@@ -168,9 +168,6 @@
     "invalid_auth": {
       "message": "Das Connectivity-Modul hat Benutzername oder Passwort abgelehnt."
     },
-    "cannot_connect": {
-      "message": "Das Connectivity-Modul antwortet nicht: {error}"
-    },
     "update_failed": {
       "message": "Lesen vom Connectivity-Modul fehlgeschlagen: {error}"
     }

@@ -32,6 +32,7 @@ from .const import (
     CONF_CLOUD_PASSWORD,
     CONF_CLOUD_USER,
     CONF_COMMISSIONING_DATE,
+    CONF_MODEL,
     DEFAULT_PASSWORD,
     DEFAULT_USERNAME,
     DOMAIN,
@@ -177,7 +178,7 @@ class JudoConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(
                     title=f"JUDO {name} ({device_number})",
-                    data=data,
+                    data={**data, CONF_MODEL: name},
                     options=_options(user_input),
                 )
 

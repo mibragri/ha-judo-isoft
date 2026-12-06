@@ -229,6 +229,17 @@ async def setup_entry(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     await hass.async_block_till_done(wait_background_tasks=True)
 
 
+async def setup_counted(
+    hass: HomeAssistant, entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """Set up a new entry and run a second cycle, which confirms the counters.
+
+    Without earlier state the first counter reading waits for a second one.
+    """
+    await setup_entry(hass, entry)
+    await next_cycle(hass, freezer)
+
+
 async def next_cycle(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
     """Let one scan interval pass and the refresh run."""
     freezer.tick(SCAN)
