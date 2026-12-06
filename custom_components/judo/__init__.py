@@ -4,12 +4,11 @@ from __future__ import annotations
 import logging
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, Platform
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import JudoApi, JudoApiAuthError, JudoApiError
 from .cloud import JudoCloud
 from .commissioning import parse_date
 from .const import (
@@ -18,7 +17,7 @@ from .const import (
     CONF_COMMISSIONING_DATE,
     DOMAIN,
 )
-from .coordinator import JudoCoordinator, day_store
+from .coordinator import JudoCoordinator, async_get_api, day_store
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -40,12 +39,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     progresses.
     """
     session = async_get_clientsession(hass)
-    api = JudoApi(
-        host=entry.data[CONF_HOST],
-        username=entry.data[CONF_USERNAME],
-        password=entry.data[CONF_PASSWORD],
-        session=session,
-    )
+    api = async_get_api(hass, entry.data)
     cloud: JudoCloud | None = None
     if entry.data.get(CONF_CLOUD_USER) and entry.data.get(CONF_CLOUD_PASSWORD):
         cloud = JudoCloud(
@@ -55,6 +49,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
     coordinator = JudoCoordinator(
         hass,
+        entry,
         api,
         entry.entry_id,
         cloud=cloud,

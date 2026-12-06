@@ -6,9 +6,12 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
 
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import (
@@ -17,7 +20,7 @@ from homeassistant.helpers.update_coordinator import (
 )
 from homeassistant.util import dt as dt_util
 
-from .api import JudoApi, JudoApiAuthError, JudoApiError
+from .api import JudoApi, JudoApiAuthError, JudoApiError, Throttle
 from .cloud import JudoCloud, JudoCloudAuthError, JudoCloudError
 from .commissioning import days_in_service
 from .const import (
@@ -71,6 +74,28 @@ class JudoData:
     cloud_status_attrs: dict[str, Any] | None = None
 
 
+DATA_THROTTLES = f"{DOMAIN}_throttles"
+
+
+def async_get_api(hass: HomeAssistant, data: Mapping[str, Any]) -> JudoApi:
+    """An API client for the module in data.
+
+    Coordinator and config flows may talk to the same module at the same
+    time (reconfigure, reauth, reload); they share one throttle per host so
+    the module's rate limit holds for all of them.
+    """
+    host: str = data[CONF_HOST]
+    throttles: dict[str, Throttle] = hass.data.setdefault(DATA_THROTTLES, {})
+    throttle = throttles.setdefault(host.lower(), Throttle())
+    return JudoApi(
+        host=host,
+        username=data[CONF_USERNAME],
+        password=data[CONF_PASSWORD],
+        session=async_get_clientsession(hass),
+        throttle=throttle,
+    )
+
+
 async def async_write(action: Awaitable[None]) -> None:
     """Run a write on the module; a failure is reported to the user."""
     try:
@@ -96,6 +121,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
     def __init__(
         self,
         hass: HomeAssistant,
+        config_entry: ConfigEntry,
         api: JudoApi,
         entry_id: str,
         *,
@@ -106,6 +132,9 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         super().__init__(
             hass,
             _LOGGER,
+            # With the entry, refreshes run as the entry's background tasks
+            # and are cancelled on unload instead of holding the throttle.
+            config_entry=config_entry,
             name=DOMAIN,
             update_interval=timedelta(seconds=scan_interval),
         )

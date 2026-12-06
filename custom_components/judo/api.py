@@ -113,11 +113,24 @@ def _first_byte(data: str) -> int:
     return int(data[:2], 16)
 
 
+class Throttle:
+    """Serializes the requests to one module and keeps its rate-limit gap.
+
+    Every client that talks to the same module must share one Throttle
+    (see coordinator.async_get_api), or their requests would interleave.
+    """
+
+    def __init__(self) -> None:
+        """Initialize the throttle."""
+        self.lock = asyncio.Lock()
+        self.last_call = 0.0
+
+
 class JudoApi:
     """Async client for the JUDO connectivity module.
 
     Firmware V2023+ accepts only HTTP and only honors requests at least
-    ~10 seconds apart. This class serializes calls and enforces the gap.
+    ~10 seconds apart. Calls are serialized through the throttle.
     """
 
     def __init__(
@@ -126,21 +139,22 @@ class JudoApi:
         username: str,
         password: str,
         session: aiohttp.ClientSession,
+        throttle: Throttle | None = None,
     ) -> None:
         """Initialize the client."""
         self._base_url = f"http://{host}/api/rest"
         self._auth = aiohttp.BasicAuth(username, password)
         self._session = session
-        self._lock = asyncio.Lock()
-        self._last_call = 0.0
+        self._throttle = throttle or Throttle()
 
     async def _request(
         self, method: str, register: str, *, expect_data: bool = True
     ) -> str:
         """Send one request; return the data field ("" when there is none)."""
         url = f"{self._base_url}/{register}"
-        async with self._lock:
-            wait = MIN_API_GAP - (time.monotonic() - self._last_call)
+        throttle = self._throttle
+        async with throttle.lock:
+            wait = MIN_API_GAP - (time.monotonic() - throttle.last_call)
             if wait > 0:
                 _LOGGER.debug("Throttle: waiting %.1fs before %s", wait, register)
                 await asyncio.sleep(wait)
@@ -164,7 +178,7 @@ class JudoApi:
                 # JSONDecodeError and UnicodeDecodeError are ValueErrors.
                 raise JudoApiError(f"invalid response for {register}") from err
             finally:
-                self._last_call = time.monotonic()
+                throttle.last_call = time.monotonic()
         data = payload.get("data") if isinstance(payload, dict) else None
         if data is not None and not isinstance(data, str):
             raise JudoApiError(f"unexpected data for {register}: {data!r}")
