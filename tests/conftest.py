@@ -88,9 +88,7 @@ class FakeJudo:
                 method, url, exc=ClientConnectionError("down")
             )
         if register in self.status:
-            return AiohttpClientMockResponse(
-                method, url, status=self.status[register]
-            )
+            return AiohttpClientMockResponse(method, url, status=self.status[register])
         if register in self.bodies:
             return AiohttpClientMockResponse(method, url, text=self.bodies[register])
         if method.upper() == "POST":

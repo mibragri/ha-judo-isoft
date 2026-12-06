@@ -140,7 +140,9 @@ class JudoApi:
     ) -> None:
         """Initialize the client."""
         self._base_url = f"http://{host}/api/rest"
-        credentials = base64.b64encode(f"{username}:{password}".encode("latin1")).decode()
+        credentials = base64.b64encode(
+            f"{username}:{password}".encode("latin1")
+        ).decode()
         self._headers = {"Authorization": f"Basic {credentials}"}
         self._session = session
         self._throttle = throttle or Throttle()

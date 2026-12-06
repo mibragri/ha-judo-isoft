@@ -37,7 +37,7 @@ REG_SOFT_WATER = "2900"
 
 REG_REGENERATION_START = "350000"
 REG_LEAKAGE_CLOSE = "3C00"  # close valve = leakage protection active
-REG_LEAKAGE_OPEN = "3D00"   # open valve = leakage protection inactive
+REG_LEAKAGE_OPEN = "3D00"  # open valve = leakage protection inactive
 REG_VACATION_MODE_ON = "4100"
 REG_VACATION_MODE_OFF = "4200"
 REG_SALT_WARNING_DAYS = "5700"

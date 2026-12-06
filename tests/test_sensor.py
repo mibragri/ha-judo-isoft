@@ -118,9 +118,7 @@ async def test_sensors_without_data_are_unknown(
     assert state(hass, entry, "sensor", "daily_water").state == "0"
 
 
-async def test_missing_optional_registers(
-    hass: HomeAssistant, judo: FakeJudo
-) -> None:
+async def test_missing_optional_registers(hass: HomeAssistant, judo: FakeJudo) -> None:
     """Salt warning and service contact are optional on some models."""
     judo.registers["5700"] = ""
     judo.broken.add("5800")

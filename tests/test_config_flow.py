@@ -198,7 +198,10 @@ async def test_cloud_account_without_password_is_an_error(
 @pytest.mark.parametrize(
     ("setup", "error"),
     [
-        ({"login_answer": {"status": "error", "data": "login failed"}}, "cloud_invalid_auth"),
+        (
+            {"login_answer": {"status": "error", "data": "login failed"}},
+            "cloud_invalid_auth",
+        ),
         ({"down": True}, "cloud_cannot_connect"),
     ],
 )

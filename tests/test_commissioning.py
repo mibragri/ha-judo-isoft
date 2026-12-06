@@ -1,4 +1,5 @@
 """Tests for the commissioning date the user can set."""
+
 from datetime import date
 
 from custom_components.judo import commissioning

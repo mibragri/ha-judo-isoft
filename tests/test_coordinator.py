@@ -76,7 +76,9 @@ async def test_clients_for_one_module_share_the_rate_limit(
 ) -> None:
     """A config flow's client waits for the coordinator's last request (J7)."""
     aioclient_mock.get(re.compile(r"^http://192\.0\.2\.99/"), json={"data": "01"})
-    first = async_get_api(hass, {CONF_HOST: HOST, CONF_USERNAME: "a", CONF_PASSWORD: "b"})
+    first = async_get_api(
+        hass, {CONF_HOST: HOST, CONF_USERNAME: "a", CONF_PASSWORD: "b"}
+    )
     second = async_get_api(
         hass, {CONF_HOST: HOST, CONF_USERNAME: "a", CONF_PASSWORD: "c"}
     )
