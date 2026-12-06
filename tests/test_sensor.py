@@ -151,3 +151,17 @@ async def test_operating_time_of_an_upgraded_installation(
     operating = hass.states.get(old.entity_id)
     assert operating.attributes[ATTR_UNIT_OF_MEASUREMENT] == UnitOfTime.DAYS
     assert float(operating.state) == pytest.approx((100 * 1440 + 3 * 60 + 5) / 1440)
+
+
+async def test_status_without_mode_data_is_unknown(
+    hass: HomeAssistant, judo: FakeJudo, cloud: FakeCloud
+) -> None:
+    """No all-clear while nothing about the valve is known (J3-6)."""
+    payload = cloud_payload()
+    for index in ("791", "792"):
+        del payload["data"][0]["data"][0]["data"][index]
+    cloud.payload = payload
+    entry = make_entry(cloud=True)
+    await setup_entry(hass, entry)
+    assert state(hass, entry, "sensor", "status").state == STATE_UNKNOWN
+    assert state(hass, entry, "sensor", "live_flow").state == "120"

@@ -75,7 +75,7 @@ async def test_garbage_values_are_skipped(
     state = await make_cloud(hass).get_state()
     assert "days_until_maintenance" not in state
     assert "live_flow_l_per_h" not in state or state["live_flow_l_per_h"] is None
-    assert state["status_text"] == "normal"
+    assert state["status_text"] is None
 
 
 async def test_credentials_are_sent_as_encoded_params(
@@ -199,6 +199,24 @@ async def test_status_is_one_of_the_documented_states(
     """The status uses the enum's option keys."""
     cloud.payload = payload
     assert (await make_cloud(hass).get_state())["status_text"] == status
+
+
+@pytest.mark.parametrize(
+    ("missing", "status"),
+    [(("791", "792"), None), (("792",), "normal"), (("791",), "normal")],
+)
+async def test_status_needs_the_mode_registers(
+    hass: HomeAssistant,
+    cloud: FakeCloud,
+    missing: tuple[str, ...],
+    status: str | None,
+) -> None:
+    """Without 791 and 792 nothing is known about the valve: no status (J3-6)."""
+    payload = cloud_payload()
+    for index in missing:
+        del payload["data"][0]["data"][0]["data"][index]
+    cloud.payload = payload
+    assert (await make_cloud(hass).get_state()).get("status_text") == status
 
 
 async def test_timeout_is_a_cloud_error(
