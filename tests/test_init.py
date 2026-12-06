@@ -443,3 +443,14 @@ async def test_other_entry_updates_do_not_reload(
     hass.config_entries.async_update_entry(entry, title="Softener")
     await hass.async_block_till_done(wait_background_tasks=True)
     assert entry.runtime_data is coordinator
+
+
+async def test_unsupported_device_type_register_is_skipped(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """An empty type register leaves the model unknown; the values still arrive."""
+    judo.registers["FF00"] = ""
+    entry = make_entry(minor_version=2)
+    await setup_entry(hass, entry)
+    assert entry.runtime_data.model is None
+    assert entry.runtime_data.last_update_success

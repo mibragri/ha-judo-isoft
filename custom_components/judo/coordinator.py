@@ -17,7 +17,13 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import JudoApi, JudoApiAuthError, JudoApiError, Throttle
+from .api import (
+    JudoApi,
+    JudoApiAuthError,
+    JudoApiConnectionError,
+    JudoApiError,
+    Throttle,
+)
 from .cloud import JudoCloud, JudoCloudAuthError, JudoCloudError
 from .commissioning import days_in_service
 from .const import (
@@ -36,6 +42,9 @@ LEGACY_MODEL = "Connectivity module"
 # Register widths in bytes: their all-ones value is what a failed read returns.
 WATER_WIDTH = 4
 REGENERATIONS_WIDTH = 2
+# The counters are written at most this often (and on unload and stop); an
+# older time of the last read only widens the plausibility window.
+LEDGER_SAVE_DELAY_S = 900
 DATA_THROTTLES = f"{DOMAIN}_throttles"
 
 type JudoConfigEntry = ConfigEntry[JudoCoordinator]
@@ -180,6 +189,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         self._installation_date_read = False
         self._store = day_store(hass, config_entry.entry_id)
         self._ledger: Ledger | None = None
+        self._save_scheduled = False
         # Counter values the sensors had before the restart (see seed_counter).
         self._seeds: dict[str, Counter] = {}
         self._cloud_issue_raised = False
@@ -223,17 +233,32 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
             self._ledger = Ledger(ledger.day, self._seeds | ledger.counters)
         return self._ledger
 
-    async def _save_ledger(self, ledger: Ledger) -> None:
-        # Changes every cycle: the time of the last read is part of it.
+    def _save_ledger(self, ledger: Ledger) -> None:
+        """Schedule a write; the ledger changes every cycle (time of the read)."""
         self._ledger = ledger
-        await self._store.async_save(ledger.as_stored())
+        if not self._save_scheduled:
+            self._save_scheduled = True
+            self._store.async_delay_save(self._ledger_data, LEDGER_SAVE_DELAY_S)
+
+    def _ledger_data(self) -> dict[str, Any]:
+        """The data a (delayed) write stores: always the latest ledger."""
+        self._save_scheduled = False
+        assert self._ledger is not None  # set before any write is scheduled
+        return self._ledger.as_stored()
+
+    async def async_flush(self) -> None:
+        """Write the latest counters now (unload)."""
+        if self._ledger is not None:
+            await self._store.async_save(self._ledger_data())
 
     async def _load_static(self) -> None:
         """Read the device info that does not change, until each read succeeded."""
         if self.model is None:
             try:
                 _, model = await self.api.get_device_type()
-            except JudoApiAuthError:
+            except (JudoApiAuthError, JudoApiConnectionError):
+                # No answer at all: end the cycle now instead of waiting
+                # for every remaining read to time out.
                 raise
             except JudoApiError as err:
                 _LOGGER.debug("device type unavailable: %s", err)
@@ -248,7 +273,9 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         if self._software_version is None:
             try:
                 self._software_version = await self.api.get_software_version()
-            except JudoApiAuthError:
+            except (JudoApiAuthError, JudoApiConnectionError):
+                # No answer at all: end the cycle now instead of waiting
+                # for every remaining read to time out.
                 raise
             except JudoApiError as err:
                 _LOGGER.debug("software version unavailable: %s", err)
@@ -262,7 +289,9 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         if not self._installation_date_read:
             try:
                 self._installation_date = await self.api.get_installation_date()
-            except JudoApiAuthError:
+            except (JudoApiAuthError, JudoApiConnectionError):
+                # No answer at all: end the cycle now instead of waiting
+                # for every remaining read to time out.
                 raise
             except JudoApiError as err:
                 _LOGGER.debug("installation date unavailable: %s", err)
@@ -346,7 +375,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         if self.cloud is not None:
             await self._update_cloud(self.cloud, data, counters, at)
 
-        await self._save_ledger(Ledger(meter, counters))
+        self._save_ledger(Ledger(meter, counters))
         return data
 
     async def _update_cloud(

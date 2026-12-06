@@ -55,6 +55,7 @@ def test_only_modules_home_assistant_ships() -> None:
         "collections",
         "dataclasses",
         "datetime",
+        "decimal",
         "hashlib",
         "homeassistant",
         "logging",

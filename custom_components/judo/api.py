@@ -42,6 +42,10 @@ class JudoApiAuthError(JudoApiError):
     """Authentication failed (HTTP 401)."""
 
 
+class JudoApiConnectionError(JudoApiError):
+    """The module did not answer (timeout or connection error)."""
+
+
 def _le_int(hexstr: str) -> int:
     """Parse a hex string as a little-endian unsigned integer."""
     return int.from_bytes(bytes.fromhex(hexstr), "little")
@@ -171,9 +175,9 @@ class JudoApi:
                         raise JudoApiError(f"HTTP {resp.status} on {method} {register}")
                     payload = await resp.json(content_type=None)
             except TimeoutError as err:
-                raise JudoApiError(f"timeout on {method} {register}") from err
+                raise JudoApiConnectionError(f"timeout on {method} {register}") from err
             except aiohttp.ClientError as err:
-                raise JudoApiError(f"connection error: {err}") from err
+                raise JudoApiConnectionError(f"connection error: {err}") from err
             except ValueError as err:
                 # JSONDecodeError and UnicodeDecodeError are ValueErrors.
                 raise JudoApiError(f"invalid response for {register}") from err

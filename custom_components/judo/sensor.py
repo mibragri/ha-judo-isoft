@@ -3,8 +3,10 @@
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime
+from decimal import Decimal
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
@@ -20,7 +22,6 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.typing import StateType
 from homeassistant.util import dt as dt_util
 
@@ -288,20 +289,31 @@ class JudoSensor(JudoEntity, SensorEntity):
         return fn(self.coordinator.data)
 
 
-class JudoCounterSensor(JudoSensor, RestoreEntity):
-    """A counter that feeds statistics; its last state survives restarts."""
+class JudoCounterSensor(JudoSensor, RestoreSensor):
+    """A counter that feeds statistics; its last value survives restarts."""
 
     async def async_added_to_hass(self) -> None:
-        """Hand the last published value to the plausibility check."""
+        """Hand the last published native value to the plausibility check.
+
+        The native value, not the state: the state is in the user's display
+        unit (litres or gallons instead of m³).
+        """
         await super().async_added_to_hass()
-        last = await self.async_get_last_state()
-        if last is None:
+        desc = self.entity_description
+        last_state = await self.async_get_last_state()
+        last = await self.async_get_last_sensor_data()
+        if last_state is None or last is None or desc.counter is None:
+            return
+        if last.native_unit_of_measurement != desc.native_unit_of_measurement:
+            return
+        native = last.native_value
+        if not isinstance(native, (int, float, Decimal, str)):
             return
         try:
-            value = round(float(last.state) * self.entity_description.scale)
-        except ValueError:  # unknown or unavailable
+            value = round(float(native) * desc.scale)
+        except ValueError:  # "unknown" or "unavailable"
             return
-        if value > 0 and self.entity_description.counter is not None:
+        if value > 0:
             self.coordinator.seed_counter(
-                self.entity_description.counter, value, last.last_updated.timestamp()
+                desc.counter, value, last_state.last_updated.timestamp()
             )
