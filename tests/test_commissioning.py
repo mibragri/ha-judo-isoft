@@ -1,14 +1,7 @@
 """Tests for the commissioning date the user can set."""
-import importlib.util
-import sys
 from datetime import date
-from pathlib import Path
 
-_PATH = Path(__file__).parent.parent / "custom_components" / "judo" / "commissioning.py"
-_SPEC = importlib.util.spec_from_file_location("judo_commissioning", _PATH)
-commissioning = importlib.util.module_from_spec(_SPEC)
-sys.modules[_SPEC.name] = commissioning
-_SPEC.loader.exec_module(commissioning)
+from custom_components.judo import commissioning
 
 
 def test_stored_date_is_read_back():
