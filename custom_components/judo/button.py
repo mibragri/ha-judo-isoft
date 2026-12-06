@@ -75,4 +75,8 @@ class JudoButton(JudoEntity, ButtonEntity):
             self.entity_description.press_fn(self.coordinator.api)
         )
         if self.entity_description.refresh_cloud:
-            await self.coordinator.async_refresh_cloud()
+            # In the background: presses go one at a time, and a valve action
+            # must not wait for myjudo.eu. Cancelled on unload.
+            self.coordinator.config_entry.async_create_background_task(
+                self.hass, self.coordinator.async_refresh_cloud(), "judo cloud refresh"
+            )

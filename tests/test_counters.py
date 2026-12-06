@@ -318,27 +318,34 @@ async def test_counters_are_saved_in_batches_and_on_unload(
     assert hass_storage[key]["data"]["last_l"] == 100_020
 
 
+@pytest.mark.parametrize("from_button", [True, False])
 async def test_a_refresh_outliving_the_entry_writes_nothing(
     hass: HomeAssistant,
     judo: FakeJudo,
     cloud: FakeCloud,
     hass_storage: dict,
     freezer: FrozenDateTimeFactory,
+    from_button: bool,
 ) -> None:
-    """A button's refresh still running at removal does not bring the file back (J3-5)."""
+    """A cloud refresh still running at removal does not bring the file back (J3-5).
+
+    The button's refresh is an entry task and is cancelled (V-4); one started
+    otherwise finishes, but the removed entry's coordinator writes nothing.
+    """
     entry = make_entry(cloud=True)
     await setup_counted(hass, entry, freezer)
     key = day_store(hass, entry.entry_id).key
     cloud.hold = asyncio.Event()
     requests = len(cloud.urls)
-    press = hass.async_create_task(
-        hass.services.async_call(
+    if from_button:
+        await hass.services.async_call(
             BUTTON_DOMAIN,
             SERVICE_PRESS,
             {ATTR_ENTITY_ID: entity_id(hass, entry, "button", "regeneration")},
             blocking=True,
         )
-    )
+    else:
+        refresh = hass.async_create_task(entry.runtime_data.async_refresh_cloud())
     for _ in range(100):
         await asyncio.sleep(0)
     assert len(cloud.urls) == requests + 1  # the refresh waits for the cloud
@@ -346,7 +353,8 @@ async def test_a_refresh_outliving_the_entry_writes_nothing(
     assert key not in hass_storage
     cloud.payload = cloud_payload(regenerations=501)
     cloud.hold.set()
-    await press
+    if not from_button:
+        await refresh
     freezer.tick(LEDGER_SAVE_DELAY_S + 1)
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
