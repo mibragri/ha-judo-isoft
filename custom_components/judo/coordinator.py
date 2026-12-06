@@ -452,6 +452,11 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
             data.soft_water_m3 = soft.value / 1000
 
         if (state := await self._cloud_state()) is not None:
+            # A cloud refresh during the wait may have stored a newer count;
+            # an older answer must be checked against that, not the copy.
+            assert self._ledger is not None  # loaded above
+            if (newest := self._ledger.counters.get("regenerations")) is not None:
+                counters["regenerations"] = newest
             _apply_cloud(data, state, counters, at)
 
         self._save_ledger(Ledger(meter, counters))

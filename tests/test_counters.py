@@ -14,8 +14,14 @@ from pytest_homeassistant_custom_component.common import (
 from custom_components.judo.coordinator import LEDGER_SAVE_DELAY_S, day_store
 from custom_components.judo.daily import DROP_CONFIRM_READS, DROP_CONFIRM_S
 from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN, SERVICE_PRESS
-from homeassistant.const import ATTR_ENTITY_ID, STATE_UNKNOWN
-from homeassistant.core import HomeAssistant, State
+from homeassistant.const import ATTR_ENTITY_ID, EVENT_STATE_CHANGED, STATE_UNKNOWN
+from homeassistant.core import (
+    Event,
+    EventStateChangedData,
+    HomeAssistant,
+    State,
+    callback,
+)
 from homeassistant.helpers import entity_registry as er
 
 from .conftest import (
@@ -345,3 +351,45 @@ async def test_a_refresh_outliving_the_entry_writes_nothing(
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert key not in hass_storage
+
+
+async def test_a_cycle_does_not_lower_a_newer_regeneration_count(
+    hass: HomeAssistant,
+    judo: FakeJudo,
+    cloud: FakeCloud,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A cycle that waited for the cloud steps against the newest count (V-3).
+
+    A cloud refresh (after a press) stores 501 while the cycle waits; an older
+    cloud answer to the cycle must not publish 500 again.
+    """
+    entry = make_entry(cloud=True)
+    await setup_counted(hass, entry, freezer)
+    coordinator = entry.runtime_data
+    eid = entity_id(hass, entry, "sensor", "regeneration_count")
+    seen: list[str] = []
+
+    @callback
+    def _record(event: Event[EventStateChangedData]) -> None:
+        if event.data["entity_id"] == eid and event.data["new_state"] is not None:
+            seen.append(event.data["new_state"].state)
+            # The cloud answers the next request with an older snapshot.
+            cloud.payload = cloud_payload(regenerations=500)
+
+    hass.bus.async_listen(EVENT_STATE_CHANGED, _record)
+    cloud.hold = asyncio.Event()
+    refresh = hass.async_create_task(coordinator.async_refresh_cloud())
+    for _ in range(50):
+        await asyncio.sleep(0)
+    cycle = hass.async_create_task(coordinator.async_refresh())
+    for _ in range(200):
+        await asyncio.sleep(0)
+    assert judo.reads[-1] == "2900"  # the cycle waits for the cloud
+    cloud.payload = cloud_payload(regenerations=501)
+    cloud.hold.set()
+    cloud.hold = None
+    await refresh
+    await cycle
+    assert seen[0] == "501"
+    assert state(hass, entry, "sensor", "regeneration_count").state == "501"
