@@ -164,6 +164,11 @@ def device_is_shared(device: dr.DeviceEntry, entry_id: str) -> bool:
     return device.config_entries != {entry_id}
 
 
+def cloud_issue_id(entry_id: str) -> str:
+    """The repair issue raised when myjudo.eu rejects the entry's credentials."""
+    return f"cloud_auth_failed_{entry_id}"
+
+
 def day_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
     """Storage for the counters and today's count, so a restart keeps them."""
     return Store(hass, 1, f"{DOMAIN}.{entry_id}.daily_baseline")
@@ -483,11 +488,11 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         self.async_update_listeners()
 
     async def _cloud_state(self) -> dict[str, Any] | None:
-        """The cloud values; None without a cloud, or while it fails.
+        """The cloud values; None without a cloud, while it fails, or after unload.
 
         A cloud failure never affects the local values.
         """
-        if self.cloud is None or self._cloud_rejected:
+        if self.cloud is None or self._cloud_rejected or self._closed:
             return None
         try:
             state = await self.cloud.get_state()
@@ -503,7 +508,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
 
     @property
     def _cloud_issue_id(self) -> str:
-        return f"cloud_auth_failed_{self.config_entry.entry_id}"
+        return cloud_issue_id(self.config_entry.entry_id)
 
     def _cloud_auth_failed(self) -> None:
         """Stop asking the cloud and raise a repair issue.
