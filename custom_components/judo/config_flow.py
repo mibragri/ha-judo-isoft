@@ -114,14 +114,13 @@ def _suggested(*values: Mapping[str, Any] | None) -> dict[str, Any]:
 
 
 async def _validate(
-    hass: HomeAssistant, data: Mapping[str, Any]
+    hass: HomeAssistant, data: Mapping[str, Any], *, check_cloud: bool = True
 ) -> tuple[str | None, str | None, str | None]:
-    """Verify both local and (if configured) cloud credentials.
+    """Verify the local and, with check_cloud, the cloud credentials.
 
     Returns ``(error_key, device_number, device_name)``. When ``error_key``
     is None the input is valid. The device number drives the unique-id
-    assignment. Only this one API talks to the module, so its rate limit
-    holds.
+    assignment.
     """
     if data.get(CONF_CLOUD_USER) and not data.get(CONF_CLOUD_PASSWORD):
         return "cloud_password_required", None, None
@@ -134,7 +133,7 @@ async def _validate(
     except JudoApiError:
         return "cannot_connect", None, None
 
-    if data.get(CONF_CLOUD_USER):
+    if check_cloud and data.get(CONF_CLOUD_USER):
         cloud = JudoCloud(
             data[CONF_CLOUD_USER],
             data[CONF_CLOUD_PASSWORD],
@@ -233,7 +232,9 @@ class JudoConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             data = {**entry.data, **user_input}
-            err, device_number, _ = await _validate(self.hass, data)
+            # Only the module rejected its credentials; the cloud account is
+            # not part of this form and may be down meanwhile.
+            err, device_number, _ = await _validate(self.hass, data, check_cloud=False)
             if err:
                 errors["base"] = err
             else:
