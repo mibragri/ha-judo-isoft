@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
-from .coordinator import JudoConfigEntry, JudoCoordinator, async_write
+from .coordinator import JudoConfigEntry, JudoCoordinator
 from .entity import JudoEntity
 
 # Writes go one at a time; the module serializes them anyway.
@@ -58,12 +58,14 @@ class JudoVacationModeSwitch(JudoEntity, SwitchEntity, RestoreEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Switch vacation mode on."""
-        await async_write(self.coordinator.api.set_vacation_mode(True))
+        await self.coordinator.async_write(self.coordinator.api.set_vacation_mode(True))
         self._attr_is_on = True
         self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Switch vacation mode off."""
-        await async_write(self.coordinator.api.set_vacation_mode(False))
+        await self.coordinator.async_write(
+            self.coordinator.api.set_vacation_mode(False)
+        )
         self._attr_is_on = False
         self.async_write_ha_state()

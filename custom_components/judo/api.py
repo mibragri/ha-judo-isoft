@@ -46,6 +46,10 @@ class JudoApiConnectionError(JudoApiError):
     """The module did not answer (timeout or connection error)."""
 
 
+class JudoApiEmptyError(JudoApiError):
+    """The module answered without data (unsupported register or rate limit)."""
+
+
 def _le_int(hexstr: str) -> int:
     """Parse a hex string as a little-endian unsigned integer."""
     return int.from_bytes(bytes.fromhex(hexstr), "little")
@@ -189,7 +193,7 @@ class JudoApi:
         if expect_data and not data:
             # Empty response usually means rate-limit hit or unsupported
             # register on this model.
-            raise JudoApiError(f"empty response for {register} (rate-limit?)")
+            raise JudoApiEmptyError(f"empty response for {register} (rate-limit?)")
         return data or ""
 
     async def _read[T](
