@@ -57,11 +57,13 @@ def _user_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
 
 async def _validate(
     hass, user_input: dict[str, Any]
-) -> tuple[str | None, str | None]:
+) -> tuple[str | None, str | None, str | None]:
     """Verify both local and (if configured) cloud credentials.
 
-    Returns ``(error_key, device_number)``. When ``error_key`` is None the
-    input is valid. The device number drives the unique-id assignment.
+    Returns ``(error_key, device_number, device_name)``. When ``error_key``
+    is None the input is valid. The device number drives the unique-id
+    assignment. Only this one API talks to the module, so its rate limit
+    holds.
     """
     session = async_get_clientsession(hass)
     api = JudoApi(
@@ -71,12 +73,12 @@ async def _validate(
         session=session,
     )
     try:
-        await api.get_device_type()
+        _, name = await api.get_device_type()
         device_number = await api.get_device_number()
     except JudoApiAuthError:
-        return "invalid_auth", None
+        return "invalid_auth", None, None
     except JudoApiError:
-        return "cannot_connect", None
+        return "cannot_connect", None, None
 
     cloud_user = user_input.get(CONF_CLOUD_USER)
     cloud_pw = user_input.get(CONF_CLOUD_PASSWORD)
@@ -85,10 +87,10 @@ async def _validate(
         try:
             await cloud.get_state()
         except JudoCloudAuthError:
-            return "cloud_invalid_auth", None
+            return "cloud_invalid_auth", None, None
         except JudoCloudError:
-            return "cloud_cannot_connect", None
-    return None, device_number
+            return "cloud_cannot_connect", None, None
+    return None, device_number, name
 
 
 class JudoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -105,19 +107,12 @@ class JudoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 user_input.pop(CONF_CLOUD_PASSWORD, None)
             if not user_input.get(CONF_COMMISSIONING_DATE):
                 user_input.pop(CONF_COMMISSIONING_DATE, None)
-            err, device_number = await _validate(self.hass, user_input)
+            err, device_number, name = await _validate(self.hass, user_input)
             if err:
                 errors["base"] = err
             else:
                 await self.async_set_unique_id(f"judo-{device_number}")
                 self._abort_if_unique_id_configured()
-                api = JudoApi(
-                    host=user_input[CONF_HOST],
-                    username=user_input[CONF_USERNAME],
-                    password=user_input[CONF_PASSWORD],
-                    session=async_get_clientsession(self.hass),
-                )
-                _, name = await api.get_device_type()
                 return self.async_create_entry(
                     title=f"JUDO {name} ({device_number})",
                     data=user_input,
@@ -144,7 +139,7 @@ class JudoConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             # commissioning date can be set while the module is unreachable.
             err = None
             if any(user_input.get(key) != entry.data.get(key) for key in _CONNECTION_KEYS):
-                err, _ = await _validate(self.hass, user_input)
+                err, _, _ = await _validate(self.hass, user_input)
             if err:
                 errors["base"] = err
             else:
