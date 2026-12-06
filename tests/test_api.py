@@ -5,9 +5,7 @@ import re
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from pytest_homeassistant_custom_component.test_util.aiohttp import (
-    AiohttpClientMocker,
-)
+from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
 from custom_components.judo.api import JudoApi, JudoApiAuthError, JudoApiError
 from homeassistant.core import HomeAssistant

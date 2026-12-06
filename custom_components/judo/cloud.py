@@ -34,11 +34,11 @@ class JudoCloudAuthError(JudoCloudError):
 # Fixed parts of the query are written out exactly as the backend expects
 # them; the variable parts (user, password hash, token) are passed as params,
 # so they are URL-encoded and never pasted into a string.
-_LOGIN_URL = (
+LOGIN_URL = (
     f"{CLOUD_BASE_URL}/interface/?group=register&command=login&name=login"
     "&nohash=Service&role=customer"
 )
-_DEVICE_DATA_URL = (
+DEVICE_DATA_URL = (
     f"{CLOUD_BASE_URL}/interface/?group=register&command=get%20device%20data"
 )
 
@@ -90,7 +90,7 @@ class JudoCloud:
 
     async def _login(self) -> str:
         payload = await self._get(
-            _LOGIN_URL, {"user": self._user, "password": self._pw_md5}, "login"
+            LOGIN_URL, {"user": self._user, "password": self._pw_md5}, "login"
         )
         if not isinstance(payload, dict):
             raise JudoCloudError("login: unexpected answer")
@@ -112,7 +112,7 @@ class JudoCloud:
         return self._token
 
     async def _request_device_data(self, token: str) -> Any:
-        return await self._get(_DEVICE_DATA_URL, {"token": token}, "device data")
+        return await self._get(DEVICE_DATA_URL, {"token": token}, "device data")
 
     async def get_state(self) -> dict[str, Any]:
         """Fetch the cloud device-data payload and return the parsed values.

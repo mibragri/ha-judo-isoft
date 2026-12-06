@@ -5,7 +5,16 @@ from freezegun.api import FrozenDateTimeFactory
 from custom_components.judo.coordinator import day_store
 from homeassistant.core import HomeAssistant
 
-from .conftest import FakeCloud, FakeJudo, cloud_payload, le, make_entry, next_cycle, setup_entry, state
+from .conftest import (
+    FakeCloud,
+    FakeJudo,
+    cloud_payload,
+    le,
+    make_entry,
+    next_cycle,
+    setup_entry,
+    state,
+)
 
 
 async def test_bad_reads_never_reach_the_water_counters(
