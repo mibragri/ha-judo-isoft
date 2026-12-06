@@ -84,6 +84,12 @@ async def test_a_later_date_enables_the_installation_date(
     await _set_date(hass, entry.entry_id, "2025-01-01")
     assert ent_reg.async_get(eid).disabled_by is None
     assert state(hass, entry, "sensor", "installation_date").state == "2025-01-01"
+    # Clearing the date again keeps it enabled; it shows the device's date (V-9).
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert ent_reg.async_get(eid).disabled_by is None
+    assert state(hass, entry, "sensor", "installation_date").state == "2023-11-14"
 
 
 async def test_a_later_date_leaves_a_sensor_the_user_disabled(
