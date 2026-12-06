@@ -129,3 +129,12 @@ async def test_missing_optional_registers(
     assert state(hass, entry, "sensor", "salt_warning_threshold").state == STATE_UNKNOWN
     assert state(hass, entry, "sensor", "service_contact").state == STATE_UNKNOWN
     assert state(hass, entry, "sensor", "total_water").state == "100.0"
+
+
+@pytest.mark.usefixtures("entity_registry_enabled_by_default")
+async def test_no_installation_date_at_all(hass: HomeAssistant, judo: FakeJudo) -> None:
+    """Without the user's date and an empty device date the sensor is unknown."""
+    judo.registers["0E00"] = ""
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    assert state(hass, entry, "sensor", "installation_date").state == STATE_UNKNOWN

@@ -371,3 +371,26 @@ async def test_migration_moves_the_commissioning_date_to_the_options(
     assert CONF_COMMISSIONING_DATE not in entry.data
     assert entry.options == {CONF_COMMISSIONING_DATE: "2024-03-01"}
     assert entry.runtime_data.commissioning_date.isoformat() == "2024-03-01"
+
+
+async def test_migration_guards_for_direct_calls(hass: HomeAssistant) -> None:
+    """Newer major versions are refused, current ones are left alone."""
+    newer = make_entry(version=2)
+    current = make_entry(minor_version=2, data={CONF_COMMISSIONING_DATE: "x"})
+    newer.add_to_hass(hass)
+    current.add_to_hass(hass)
+    assert not await async_migrate_entry(hass, newer)
+    assert await async_migrate_entry(hass, current)
+    assert current.data[CONF_COMMISSIONING_DATE] == "x"
+
+
+async def test_other_entry_updates_do_not_reload(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """Only a changed commissioning date reloads the entry."""
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    coordinator = entry.runtime_data
+    hass.config_entries.async_update_entry(entry, title="Softener")
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.runtime_data is coordinator

@@ -2,8 +2,12 @@
 
 import hashlib
 import logging
+import re
 
 import pytest
+from pytest_homeassistant_custom_component.test_util.aiohttp import (
+    AiohttpClientMocker,
+)
 from yarl import URL
 
 from custom_components.judo import cloud as cloud_module
@@ -190,3 +194,12 @@ async def test_status_is_one_of_the_documented_states(
     """The status uses the enum's option keys."""
     cloud.payload = payload
     assert (await make_cloud(hass).get_state())["status_text"] == status
+
+
+async def test_timeout_is_a_cloud_error(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A cloud request that takes too long is a cloud error."""
+    aioclient_mock.get(re.compile("myjudo"), exc=TimeoutError())
+    with pytest.raises(JudoCloudError, match="timed out"):
+        await make_cloud(hass).get_state()

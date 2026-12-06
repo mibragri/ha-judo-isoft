@@ -293,3 +293,18 @@ async def test_reconfigure_refuses_a_different_unit(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "wrong_device"
     assert entry.data[CONF_USERNAME] == "admin"
+
+
+async def test_reconfigure_without_changes_does_not_need_the_module(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """An unchanged connection is saved without asking the module."""
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    judo.broken.add("FF00")
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: HOST, CONF_USERNAME: "admin"}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    assert judo.reads == []

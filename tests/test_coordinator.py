@@ -18,6 +18,7 @@ from homeassistant.const import (
     CONF_PASSWORD,
     CONF_USERNAME,
     STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
@@ -26,6 +27,7 @@ from .conftest import (
     HOST,
     FakeCloud,
     FakeJudo,
+    cloud_payload,
     make_entry,
     next_cycle,
     setup_entry,
@@ -147,4 +149,29 @@ async def test_rejected_cloud_credentials_raise_one_repair_issue(
     cloud.login_answer = {"status": "ok", "token": "tok-2"}
     await next_cycle(hass, freezer)
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+    assert state(hass, entry, "sensor", "live_flow").state == "120"
+
+
+@pytest.mark.parametrize("register", ["0100", "0E00", "5700", "5800"])
+async def test_rejected_credentials_on_any_read_start_reauthentication(
+    hass: HomeAssistant, judo: FakeJudo, register: str
+) -> None:
+    """Optional reads do not swallow an auth error."""
+    judo.status[register] = 401
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    flows = hass.config_entries.flow.async_progress()
+    assert [flow["context"]["source"] for flow in flows] == [SOURCE_REAUTH]
+
+
+async def test_cloud_without_regeneration_values(
+    hass: HomeAssistant, judo: FakeJudo, cloud: FakeCloud
+) -> None:
+    """A model without the regeneration register leaves that sensor unknown."""
+    payload = cloud_payload()
+    del payload["data"][0]["data"][0]["data"]["791"]
+    cloud.payload = payload
+    entry = make_entry(cloud=True)
+    await setup_entry(hass, entry)
+    assert state(hass, entry, "sensor", "regeneration_count").state == STATE_UNKNOWN
     assert state(hass, entry, "sensor", "live_flow").state == "120"
