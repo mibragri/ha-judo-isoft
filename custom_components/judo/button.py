@@ -20,8 +20,9 @@ class JudoButtonDescription(ButtonEntityDescription):
     """Describes a JUDO button."""
 
     press_fn: Callable[[JudoApi], Awaitable[None]]
-    # Refresh afterwards, so the cloud status shows the result sooner.
-    refresh: bool = False
+    # Fetch the cloud values afterwards: no local register shows the result,
+    # only the cloud status does.
+    refresh_cloud: bool = False
 
 
 BUTTONS: tuple[JudoButtonDescription, ...] = (
@@ -29,7 +30,7 @@ BUTTONS: tuple[JudoButtonDescription, ...] = (
         key="regeneration",
         translation_key="regeneration",
         press_fn=lambda api: api.start_regeneration(),
-        refresh=True,
+        refresh_cloud=True,
     ),
     # Activate leakage protection (close the main water valve).
     JudoButtonDescription(
@@ -82,5 +83,5 @@ class JudoButton(JudoEntity, ButtonEntity):
         await self.coordinator.async_write(
             self.entity_description.press_fn(self.coordinator.api)
         )
-        if self.entity_description.refresh:
-            await self.coordinator.async_request_refresh()
+        if self.entity_description.refresh_cloud:
+            await self.coordinator.async_refresh_cloud()

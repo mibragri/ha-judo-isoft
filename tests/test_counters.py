@@ -316,15 +316,16 @@ async def test_counters_are_saved_in_batches_and_on_unload(
 async def test_a_refresh_outliving_the_entry_writes_nothing(
     hass: HomeAssistant,
     judo: FakeJudo,
+    cloud: FakeCloud,
     hass_storage: dict,
     freezer: FrozenDateTimeFactory,
 ) -> None:
     """A button's refresh still running at removal does not bring the file back (J3-5)."""
-    entry = make_entry()
+    entry = make_entry(cloud=True)
     await setup_counted(hass, entry, freezer)
     key = day_store(hass, entry.entry_id).key
-    judo.hold["2900"] = asyncio.Event()
-    reads = len(judo.reads)
+    cloud.hold = asyncio.Event()
+    requests = len(cloud.urls)
     press = hass.async_create_task(
         hass.services.async_call(
             BUTTON_DOMAIN,
@@ -335,10 +336,11 @@ async def test_a_refresh_outliving_the_entry_writes_nothing(
     )
     for _ in range(100):
         await asyncio.sleep(0)
-    assert judo.reads[reads:][-1:] == ["2900"]  # the refresh waits here
+    assert len(cloud.urls) == requests + 1  # the refresh waits for the cloud
     await hass.config_entries.async_remove(entry.entry_id)
     assert key not in hass_storage
-    judo.hold["2900"].set()
+    cloud.payload = cloud_payload(regenerations=501)
+    cloud.hold.set()
     await press
     freezer.tick(LEDGER_SAVE_DELAY_S + 1)
     async_fire_time_changed(hass)

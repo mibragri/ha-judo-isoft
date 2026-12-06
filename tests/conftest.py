@@ -137,6 +137,8 @@ class FakeCloud:
         self.down = False
         self.logins = 0
         self.urls: list[URL] = []
+        # When set, device data requests wait until the event is set.
+        self.hold: asyncio.Event | None = None
         aioclient_mock.get(
             re.compile(r"^https://www\.myjudo\.eu/interface/"), side_effect=self._handle
         )
@@ -156,6 +158,8 @@ class FakeCloud:
             return AiohttpClientMockResponse(
                 method, url, status=self.login_status, json=self.login_answer
             )
+        if self.hold is not None:
+            await self.hold.wait()
         if self.expire_next:
             self.expire_next = False
             return AiohttpClientMockResponse(

@@ -2,14 +2,41 @@
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN, SERVICE_PRESS
 from homeassistant.components.switch import DOMAIN as SWITCH_DOMAIN
-from homeassistant.const import ATTR_ENTITY_ID, SERVICE_TURN_ON, STATE_UNAVAILABLE
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    SERVICE_TURN_ON,
+    STATE_OFF,
+    STATE_UNAVAILABLE,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from .conftest import FakeJudo, entity_id, make_entry, next_cycle, setup_entry
+from .conftest import (
+    FakeCloud,
+    FakeJudo,
+    cloud_payload,
+    default_registers,
+    entity_id,
+    make_entry,
+    next_cycle,
+    setup_counted,
+    setup_entry,
+    state,
+)
+
+
+async def _regenerate(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Press the regeneration button."""
+    await hass.services.async_call(
+        BUTTON_DOMAIN,
+        SERVICE_PRESS,
+        {ATTR_ENTITY_ID: entity_id(hass, entry, "button", "regeneration")},
+        blocking=True,
+    )
 
 
 @pytest.mark.parametrize(
@@ -81,3 +108,73 @@ async def test_actions_work_after_a_failed_refresh(
         SWITCH_DOMAIN, SERVICE_TURN_ON, {ATTR_ENTITY_ID: switch}, blocking=True
     )
     assert judo.writes == ["3C00", "4100"]
+
+
+async def test_regeneration_without_cloud_reads_nothing(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """No local register shows a started regeneration: no refresh (J3-8)."""
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    reads = len(judo.reads)
+    await _regenerate(hass, entry)
+    assert judo.writes == ["350000"]
+    assert len(judo.reads) == reads
+
+
+async def test_regeneration_refreshes_only_the_cloud(
+    hass: HomeAssistant,
+    judo: FakeJudo,
+    cloud: FakeCloud,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The cloud shows the regeneration; the module is not read again (J3-8)."""
+    entry = make_entry(cloud=True)
+    await setup_counted(hass, entry, freezer)
+    reads = len(judo.reads)
+    cloud.payload = cloud_payload(regenerating=True, regenerations=501)
+    await _regenerate(hass, entry)
+    assert len(judo.reads) == reads
+    assert state(hass, entry, "sensor", "status").state == "regenerating"
+    assert state(hass, entry, "sensor", "regeneration_count").state == "501"
+    assert state(hass, entry, "sensor", "total_water").state == "100.0"
+
+
+async def test_regeneration_keeps_a_failed_cycle_failed(
+    hass: HomeAssistant,
+    judo: FakeJudo,
+    cloud: FakeCloud,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The cloud refresh does not make stale local values look fresh (J3-8)."""
+    entry = make_entry(cloud=True)
+    await setup_entry(hass, entry)
+    judo.broken.add("2800")
+    await next_cycle(hass, freezer)
+    cloud.payload = cloud_payload(regenerating=True)
+    await _regenerate(hass, entry)
+    assert state(hass, entry, "binary_sensor", "connectivity").state == STATE_OFF
+    assert state(hass, entry, "sensor", "total_water").state == STATE_UNAVAILABLE
+
+
+async def test_regeneration_with_the_cloud_down_changes_nothing(
+    hass: HomeAssistant, judo: FakeJudo, cloud: FakeCloud
+) -> None:
+    """A failed cloud refresh leaves the shown values alone (J3-8)."""
+    entry = make_entry(cloud=True)
+    await setup_entry(hass, entry)
+    cloud.down = True
+    await _regenerate(hass, entry)
+    assert state(hass, entry, "sensor", "status").state == "normal"
+
+
+async def test_regeneration_before_any_values(
+    hass: HomeAssistant, judo: FakeJudo, cloud: FakeCloud
+) -> None:
+    """Without a first cycle there is nothing to add the cloud values to."""
+    judo.broken |= set(default_registers())
+    entry = make_entry(cloud=True)
+    await setup_entry(hass, entry)
+    await _regenerate(hass, entry)
+    assert judo.writes == ["350000"]
+    assert entry.runtime_data.data is None
