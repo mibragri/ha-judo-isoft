@@ -20,6 +20,9 @@ CONF_CLOUD_USER = "cloud_user"
 CONF_CLOUD_PASSWORD = "cloud_password"
 # Option: the real commissioning date, because the device's own date is not reliable.
 CONF_COMMISSIONING_DATE = "commissioning_date"
+# Entry data: the model name the config flow read, so a new device is named
+# before the module answers again.
+CONF_MODEL = "model"
 CLOUD_BASE_URL = "https://www.myjudo.eu"
 # While the cloud keeps answering with errors, log in again at most this often.
 CLOUD_RELOGIN_BACKOFF_S = 1800

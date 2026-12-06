@@ -5,15 +5,20 @@ import logging
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import JudoApiAuthError, JudoApiError
 from .cloud import JudoCloud
 from .commissioning import parse_date
-from .const import CONF_CLOUD_PASSWORD, CONF_CLOUD_USER, CONF_COMMISSIONING_DATE, DOMAIN
+from .const import (
+    CONF_CLOUD_PASSWORD,
+    CONF_CLOUD_USER,
+    CONF_COMMISSIONING_DATE,
+    CONF_MODEL,
+    DOMAIN,
+)
 from .coordinator import (
+    LEGACY_MODEL,
     JudoConfigEntry,
     JudoCoordinator,
     async_get_api,
@@ -41,25 +46,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> bool
     """Set up JUDO integration from a config entry.
 
     The connectivity module's firmware rate-limits API requests to ~11s
-    apart, so a full refresh takes 2-3 minutes. Setup only checks that the
-    module answers (one request, which also gives the model) and runs the
-    first refresh in the background: entities appear immediately as
-    'unknown' and populate as the throttled refresh progresses.
+    apart, so a full refresh takes 2-3 minutes. Setup does not wait for the
+    module: entities appear immediately as 'unknown' and populate as the
+    throttled first refresh progresses in the background. While the module
+    does not answer, the entry stays loaded and Connected shows off; the
+    counters keep their stored state. Rejected credentials start a
+    reauthentication from the refresh.
     """
     api = async_get_api(hass, entry.data)
-    try:
-        _, model = await api.get_device_type()
-    except JudoApiAuthError as err:
-        raise ConfigEntryAuthFailed(
-            translation_domain=DOMAIN, translation_key="invalid_auth"
-        ) from err
-    except JudoApiError as err:
-        raise ConfigEntryNotReady(
-            translation_domain=DOMAIN,
-            translation_key="cannot_connect",
-            translation_placeholders={"error": str(err)},
-        ) from err
-
     cloud: JudoCloud | None = None
     if entry.data.get(CONF_CLOUD_USER) and entry.data.get(CONF_CLOUD_PASSWORD):
         cloud = JudoCloud(
@@ -71,7 +65,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> bool
         hass,
         entry,
         api,
-        model=model,
+        model=_known_model(hass, entry),
         cloud=cloud,
         commissioning_date=parse_date(entry.options.get(CONF_COMMISSIONING_DATE)),
     )
@@ -82,6 +76,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> bool
         hass, coordinator.async_refresh(), name="judo first refresh"
     )
     return True
+
+
+def _known_model(hass: HomeAssistant, entry: JudoConfigEntry) -> str | None:
+    """The model from the entry or the device registry; None until it is read."""
+    if model := entry.data.get(CONF_MODEL):
+        return str(model)
+    device = entry_device(
+        dr.async_get(hass), (DOMAIN, device_number(entry)), entry.entry_id
+    )
+    if device is None or device.model in (None, LEGACY_MODEL):
+        return None
+    return device.model
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: JudoConfigEntry) -> None:
@@ -151,8 +157,13 @@ def _migrate_device(
             model=legacy.model,
             name=legacy.name,
         )
-        if legacy.area_id is not None:
-            dev_reg.async_update_device(target.id, area_id=legacy.area_id)
+        # What the user set on the shared device applies to this one too.
+        dev_reg.async_update_device(
+            target.id,
+            area_id=legacy.area_id,
+            name_by_user=legacy.name_by_user,
+            labels=set(legacy.labels),
+        )
     ent_reg = er.async_get(hass)
     for entity in er.async_entries_for_device(
         ent_reg, legacy.id, include_disabled_entities=True

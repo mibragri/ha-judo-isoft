@@ -1,11 +1,20 @@
 """Plausibility of counter readings and the daily water consumption.
 
 Counters that feed long-term statistics (total and soft water, regenerations)
-must never publish a single bad read: Home Assistant would add the whole jump
-to the statistics. A reading is accepted when it lies between the last
-accepted value and what the counter can plausibly have gained since then. A
-reading outside that range (a drop or an implausible rise) is held back and
-only accepted when the next reading confirms it.
+must never publish a bad read: Home Assistant would add the whole jump to the
+statistics. A reading is accepted at once when it lies between the last
+accepted value and what the counter can plausibly have gained since the last
+read. Anything else is held back as a pending series:
+
+- 0 and the all-ones value of the register width are never accepted; they are
+  what a failing read returns;
+- a rise beyond the allowance is accepted when the next reading confirms it;
+- a drop is accepted only when it has been stable for DROP_CONFIRM_S and
+  DROP_CONFIRM_READS consecutive consistent readings: within one config entry
+  a counter practically never goes back (a replaced unit answers with another
+  device number and is refused by the config flow);
+- without an accepted value (first start, lost storage) the first reading
+  waits for one consistent confirmation.
 
 The device's own day statistics (FB00) are not reliable while the day is still
 running, so today's consumption is counted from the accepted total counter
@@ -17,25 +26,36 @@ This module has no Home Assistant imports, which keeps it testable on its own.
 from dataclasses import dataclass, field, replace
 from typing import Any, Self
 
-# A reading after a long gap may have gained rate x elapsed; within this
-# window (seconds) the allowance never drops below rate x window.
+# The allowance is rate x time since the last accepted read, at least over
+# MIN_WINDOW_S and at most over MAX_WINDOW_S (after a long gap a second,
+# consistent reading confirms a larger rise).
 MIN_WINDOW_S = 600.0
+MAX_WINDOW_S = 24 * 3600.0
+# A drop needs to be stable this long and over this many consecutive reads.
+DROP_CONFIRM_S = 3600.0
+DROP_CONFIRM_READS = 6
+# Readings in a pending series needed before a rise (or a first value) counts.
+RISE_CONFIRM_READS = 2
 
 
 @dataclass(frozen=True, slots=True)
 class Counter:
-    """The accepted state of one counter.
+    """The state of one counter.
 
-    value       last accepted reading
-    at          when value last changed (epoch seconds), None if unknown
-    pending     a reading outside the plausible range, waiting for confirmation
-    pending_at  when the pending reading was taken
+    value          last accepted reading, None until one was accepted
+    at             when the last accepted reading was taken (epoch seconds)
+    pending        latest reading of a series waiting for confirmation
+    pending_at     when that reading was taken
+    pending_since  when the series started
+    pending_reads  consecutive consistent readings in the series
     """
 
-    value: int
+    value: int | None
     at: float | None
     pending: int | None = None
     pending_at: float | None = None
+    pending_since: float | None = None
+    pending_reads: int = 0
 
     def as_stored(self) -> dict[str, Any]:
         """Return the counter as JSON-serialisable data."""
@@ -44,18 +64,35 @@ class Counter:
             "at": self.at,
             "pending": self.pending,
             "pending_at": self.pending_at,
+            "pending_since": self.pending_since,
+            "pending_reads": self.pending_reads,
         }
 
     @classmethod
     def from_stored(cls, data: Any) -> Self | None:
-        """Rebuild the counter from stored data, or None if the data is unusable."""
-        if not isinstance(data, dict) or not _is_int(data.get("value")):
+        """Rebuild the counter from stored data, or None if the data is unusable.
+
+        A pending series that is stored incompletely is dropped.
+        """
+        if not isinstance(data, dict):
             return None
-        at = _time(data.get("at"))
-        pending, pending_at = data.get("pending"), _time(data.get("pending_at"))
-        if _is_int(pending) and pending_at is not None:
-            return cls(data["value"], at, pending, pending_at)
-        return cls(data["value"], at)
+        value = data.get("value") if _is_int(data.get("value")) else None
+        pending = data.get("pending")
+        pending_at = _time(data.get("pending_at"))
+        pending_since = _time(data.get("pending_since"))
+        reads: Any = data.get("pending_reads")
+        if (
+            _is_int(pending)
+            and pending_at is not None
+            and pending_since is not None
+            and _is_int(reads)
+        ):
+            return cls(
+                value, _time(data.get("at")), pending, pending_at, pending_since, reads
+            )
+        if value is None:
+            return None
+        return cls(value, _time(data.get("at")))
 
 
 def _is_int(value: Any) -> bool:
@@ -73,30 +110,63 @@ def _plausible(
 ) -> bool:
     """Whether a counter that read prev at prev_at can read value at time at."""
     elapsed = at - prev_at if prev_at is not None else 0.0
-    return prev <= value <= prev + max_per_s * max(elapsed, MIN_WINDOW_S)
+    window = min(max(elapsed, MIN_WINDOW_S), MAX_WINDOW_S)
+    return prev <= value <= prev + max_per_s * window
+
+
+def _confirmed(value: int | None, reading: int, reads: int, duration: float) -> bool:
+    """Whether a pending series is long enough to replace value."""
+    if value is not None and reading < value:
+        return reads >= DROP_CONFIRM_READS and duration >= DROP_CONFIRM_S
+    return reads >= RISE_CONFIRM_READS
+
+
+def step(
+    counter: Counter | None,
+    reading: int,
+    at: float,
+    max_per_s: float,
+    width: int,
+) -> tuple[Counter, bool]:
+    """Return the counter after a reading taken at time at (epoch seconds).
+
+    max_per_s is the most the counter can gain per second, width the register
+    width in bytes. The published value is always Counter.value. The flag is
+    True when a confirmed jump or drop replaced the value, i.e. the change is
+    not consumption.
+    """
+    counter = counter or Counter(None, None)
+    if reading in (0, (1 << (8 * width)) - 1):
+        # What a failing read returns: never a value, never part of a series.
+        return counter, False
+    if counter.value is not None and _plausible(
+        counter.value, counter.at, reading, at, max_per_s
+    ):
+        return Counter(reading, at), False
+    if (
+        counter.pending is not None
+        and counter.pending_since is not None
+        and _plausible(counter.pending, counter.pending_at, reading, at, max_per_s)
+    ):
+        reads, since = counter.pending_reads + 1, counter.pending_since
+    else:
+        reads, since = 1, at
+    if _confirmed(counter.value, reading, reads, at - since):
+        return Counter(reading, at), counter.value is not None
+    return replace(
+        counter,
+        pending=reading,
+        pending_at=at,
+        pending_since=since,
+        pending_reads=reads,
+    ), False
 
 
 def check(
-    counter: Counter | None, reading: int, at: float, max_per_s: float
+    counter: Counter | None, reading: int, at: float, max_per_s: float, width: int
 ) -> Counter:
-    """Return the counter after a reading taken at time at (epoch seconds).
-
-    max_per_s is the most the counter can gain per second. The published value
-    is always Counter.value: a reading outside the plausible range only
-    replaces it when the next reading confirms it, so a drop (counter restart)
-    and a real jump both take two consecutive reads.
-    """
-    if counter is None:
-        return Counter(reading, at)
-    if _plausible(counter.value, counter.at, reading, at, max_per_s):
-        if reading == counter.value:
-            return Counter(counter.value, counter.at)
-        return Counter(reading, at)
-    if counter.pending is not None and _plausible(
-        counter.pending, counter.pending_at, reading, at, max_per_s
-    ):
-        return Counter(reading, at)
-    return replace(counter, pending=reading, pending_at=at)
+    """The counter after a reading; see step()."""
+    return step(counter, reading, at, max_per_s, width)[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,24 +218,28 @@ class DayMeter:
 
 
 def advance(
-    meter: DayMeter | None, today: str, total_l: int, started: str | None = None
+    meter: DayMeter | None,
+    today: str,
+    total_l: int,
+    started: str | None = None,
+    *,
+    jumped: bool = False,
 ) -> DayMeter:
     """Return the meter after an accepted counter reading on the local day today.
 
-    The reading must have passed check(): a value below the last one is a
-    confirmed counter restart. started is the time of the reading; a count
-    that begins without earlier state keeps it, because it did not begin at
-    midnight.
+    The reading must have passed step(); jumped is its flag. A confirmed jump
+    or drop is not consumption: today's litres stay. started is the time of
+    the reading; a count that begins without earlier state keeps it, because
+    it did not begin at midnight.
     """
     if meter is None:
         return DayMeter(today, total_l, total_l, since=started)
     if meter.date != today:
         # Whatever was used since the last accepted reading belongs to the new day.
         meter = replace(meter, date=today, base_l=meter.last_l, since=None)
-    if total_l >= meter.last_l:
-        return replace(meter, last_l=total_l)
-    # The counter restarted. Keep what was counted today.
-    return replace(meter, base_l=total_l - meter.litres, last_l=total_l)
+    if jumped or total_l < meter.last_l:
+        return replace(meter, base_l=total_l - meter.litres, last_l=total_l)
+    return replace(meter, last_l=total_l)
 
 
 @dataclass(frozen=True, slots=True)

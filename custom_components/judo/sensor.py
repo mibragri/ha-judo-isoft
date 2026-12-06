@@ -20,6 +20,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.typing import StateType
 from homeassistant.util import dt as dt_util
 
@@ -41,6 +42,11 @@ class JudoSensorDescription(SensorEntityDescription):
     last_reset_fn: Callable[[JudoData], datetime | None] | None = None
     # Value comes from the optional cloud relay: unavailable when it fails.
     cloud: bool = False
+    # Counter that feeds statistics: its ledger key in the coordinator and the
+    # factor from the published value to the raw reading. Its last state seeds
+    # the plausibility check after a restart without stored counters.
+    counter: str | None = None
+    scale: int = 1
 
 
 def _installation_date(data: JudoData) -> date | None:
@@ -96,6 +102,8 @@ SENSORS: tuple[JudoSensorDescription, ...] = (
     JudoSensorDescription(
         key="total_water",
         translation_key="total_water",
+        counter="total",
+        scale=1000,
         device_class=SensorDeviceClass.WATER,
         native_unit_of_measurement=UnitOfVolume.CUBIC_METERS,
         state_class=SensorStateClass.TOTAL_INCREASING,
@@ -105,6 +113,8 @@ SENSORS: tuple[JudoSensorDescription, ...] = (
     JudoSensorDescription(
         key="soft_water",
         translation_key="soft_water",
+        counter="soft",
+        scale=1000,
         device_class=SensorDeviceClass.WATER,
         native_unit_of_measurement=UnitOfVolume.CUBIC_METERS,
         state_class=SensorStateClass.TOTAL_INCREASING,
@@ -179,6 +189,7 @@ CLOUD_SENSORS: tuple[JudoSensorDescription, ...] = (
     JudoSensorDescription(
         key="regeneration_count",
         translation_key="regeneration_count",
+        counter="regenerations",
         state_class=SensorStateClass.TOTAL_INCREASING,
         entity_category=EntityCategory.DIAGNOSTIC,
         cloud=True,
@@ -234,7 +245,10 @@ async def async_setup_entry(
         ]
     if coordinator.cloud is not None:
         descriptions.extend(CLOUD_SENSORS)
-    async_add_entities(JudoSensor(coordinator, desc) for desc in descriptions)
+    async_add_entities(
+        (JudoCounterSensor if desc.counter else JudoSensor)(coordinator, desc)
+        for desc in descriptions
+    )
 
 
 class JudoSensor(JudoEntity, SensorEntity):
@@ -272,3 +286,22 @@ class JudoSensor(JudoEntity, SensorEntity):
         if fn is None or self.coordinator.data is None:
             return None
         return fn(self.coordinator.data)
+
+
+class JudoCounterSensor(JudoSensor, RestoreEntity):
+    """A counter that feeds statistics; its last state survives restarts."""
+
+    async def async_added_to_hass(self) -> None:
+        """Hand the last published value to the plausibility check."""
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last is None:
+            return
+        try:
+            value = round(float(last.state) * self.entity_description.scale)
+        except ValueError:  # unknown or unavailable
+            return
+        if value > 0 and self.entity_description.counter is not None:
+            self.coordinator.seed_counter(
+                self.entity_description.counter, value, last.last_updated.timestamp()
+            )

@@ -26,11 +26,16 @@ from .const import (
     MAX_REGENERATIONS_PER_S,
     MAX_WATER_L_PER_S,
 )
-from .daily import Counter, Ledger, advance, check
+from .daily import Counter, Ledger, advance, step
 
 _LOGGER = logging.getLogger(__name__)
 
 MANUFACTURER = "JUDO Wasseraufbereitung"
+# Model 0.2.x stored for every device, because it never knew the real one.
+LEGACY_MODEL = "Connectivity module"
+# Register widths in bytes: their all-ones value is what a failed read returns.
+WATER_WIDTH = 4
+REGENERATIONS_WIDTH = 2
 DATA_THROTTLES = f"{DOMAIN}_throttles"
 
 type JudoConfigEntry = ConfigEntry[JudoCoordinator]
@@ -150,7 +155,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         config_entry: JudoConfigEntry,
         api: JudoApi,
         *,
-        model: str,
+        model: str | None,
         cloud: JudoCloud | None = None,
         commissioning_date: date | None = None,
     ) -> None:
@@ -175,6 +180,8 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         self._installation_date_read = False
         self._store = day_store(hass, config_entry.entry_id)
         self._ledger: Ledger | None = None
+        # Counter values the sensors had before the restart (see seed_counter).
+        self._seeds: dict[str, Counter] = {}
         self._cloud_issue_raised = False
 
     @property
@@ -184,10 +191,23 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
             identifiers={(DOMAIN, self.device_number)},
             manufacturer=MANUFACTURER,
             model=self.model,
-            name=f"JUDO {self.model}",
+            name=self._device_name,
             serial_number=self.device_number,
             sw_version=self._software_version,
         )
+
+    @property
+    def _device_name(self) -> str:
+        return f"JUDO {self.model}" if self.model else "JUDO"
+
+    def seed_counter(self, key: str, value: int, at: float) -> None:
+        """A counter sensor's state before the restart.
+
+        Used when the stored counters have no value for it (an installation
+        upgraded from 0.2.x, or a lost storage file), so its first reading is
+        checked against the last published value.
+        """
+        self._seeds[key] = Counter(value, at)
 
     async def _load_ledger(self) -> Ledger:
         """Counters and today's count as stored before the last restart."""
@@ -199,16 +219,32 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
                     "stored counters could not be loaded, starting over", exc_info=True
                 )
                 stored = None
-            self._ledger = Ledger.from_stored(stored, "total")
+            ledger = Ledger.from_stored(stored, "total")
+            self._ledger = Ledger(ledger.day, self._seeds | ledger.counters)
         return self._ledger
 
     async def _save_ledger(self, ledger: Ledger) -> None:
-        if ledger != self._ledger:
-            self._ledger = ledger
-            await self._store.async_save(ledger.as_stored())
+        # Changes every cycle: the time of the last read is part of it.
+        self._ledger = ledger
+        await self._store.async_save(ledger.as_stored())
 
     async def _load_static(self) -> None:
         """Read the device info that does not change, until each read succeeded."""
+        if self.model is None:
+            try:
+                _, model = await self.api.get_device_type()
+            except JudoApiAuthError:
+                raise
+            except JudoApiError as err:
+                _LOGGER.debug("device type unavailable: %s", err)
+            else:
+                self.model = model
+                dr.async_get(self.hass).async_get_or_create(
+                    config_entry_id=self.config_entry.entry_id,
+                    identifiers={(DOMAIN, self.device_number)},
+                    model=model,
+                    name=self._device_name,
+                )
         if self._software_version is None:
             try:
                 self._software_version = await self.api.get_software_version()
@@ -283,23 +319,29 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         now = dt_util.now()
         at = now.timestamp()
         counters = dict(ledger.counters)
-        total = counters["total"] = check(
-            counters.get("total"), total_l, at, MAX_WATER_L_PER_S
+        total, jumped = step(
+            counters.get("total"), total_l, at, MAX_WATER_L_PER_S, WATER_WIDTH
         )
-        soft = counters["soft"] = check(
-            counters.get("soft"), soft_l, at, MAX_WATER_L_PER_S
-        )
-        meter = advance(
-            ledger.day, now.date().isoformat(), total.value, now.isoformat()
-        )
-        data.total_water_m3 = total.value / 1000
-        data.soft_water_m3 = soft.value / 1000
-        data.daily_total_l = meter.litres
-        data.daily_reset = (
-            dt_util.parse_datetime(meter.since)
-            if meter.since
-            else dt_util.start_of_local_day(date.fromisoformat(meter.date))
-        )
+        soft, _ = step(counters.get("soft"), soft_l, at, MAX_WATER_L_PER_S, WATER_WIDTH)
+        counters["total"], counters["soft"] = total, soft
+        meter = ledger.day
+        if total.value is not None:
+            meter = advance(
+                meter,
+                now.date().isoformat(),
+                total.value,
+                now.isoformat(),
+                jumped=jumped,
+            )
+            data.total_water_m3 = total.value / 1000
+            data.daily_total_l = meter.litres
+            data.daily_reset = (
+                dt_util.parse_datetime(meter.since)
+                if meter.since
+                else dt_util.start_of_local_day(date.fromisoformat(meter.date))
+            )
+        if soft.value is not None:
+            data.soft_water_m3 = soft.value / 1000
 
         if self.cloud is not None:
             await self._update_cloud(self.cloud, data, counters, at)
@@ -331,12 +373,13 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         data.days_until_maintenance = state.get("days_until_maintenance")
         data.status = state.get("status_text")
         if (regenerations := state.get("regeneration_count")) is not None:
-            counter = counters["regenerations"] = check(
+            counter = counters["regenerations"] = step(
                 counters.get("regenerations"),
                 regenerations,
                 at,
                 MAX_REGENERATIONS_PER_S,
-            )
+                REGENERATIONS_WIDTH,
+            )[0]
             data.regeneration_count = counter.value
         data.cloud_raw = {
             key: state[key]

@@ -2,6 +2,8 @@
 
 import json
 
+from freezegun.api import FrozenDateTimeFactory
+
 from custom_components.judo.diagnostics import async_get_config_entry_diagnostics
 from homeassistant.core import HomeAssistant
 
@@ -13,17 +15,21 @@ from .conftest import (
     FakeCloud,
     FakeJudo,
     make_entry,
+    setup_counted,
     setup_entry,
 )
 
 
 async def test_diagnostics_are_redacted(
-    hass: HomeAssistant, judo: FakeJudo, cloud: FakeCloud
+    hass: HomeAssistant,
+    judo: FakeJudo,
+    cloud: FakeCloud,
+    freezer: FrozenDateTimeFactory,
 ) -> None:
     """Debug values are included; addresses, credentials and numbers are not."""
     judo.registers["5800"] = "".join(f"{b:02X}" for b in b"0123 456")
     entry = make_entry(cloud=True)
-    await setup_entry(hass, entry)
+    await setup_counted(hass, entry, freezer)
     result = await async_get_config_entry_diagnostics(hass, entry)
     assert result["data"]["cloud_raw"]["index_792_hex"]
     assert result["data"]["total_water_m3"] == 100.0
