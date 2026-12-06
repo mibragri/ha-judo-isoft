@@ -235,20 +235,31 @@ def _parse_state(payload: dict[str, Any]) -> dict[str, Any]:
         if hm is not None:
             result["holiday_mode_raw"] = hm
 
-    # Top-level status text derived from the above (best-effort).
-    # The byte at register 792 [38:40] encodes the active operating-mode on
-    # i-soft K SAFE+: 0=off, 3=leakage protection / limited usage (mode 1),
-    # 5=mode 2, 9=valve fully locked. On older i-soft SAFE+ models the same
-    # byte was labelled "vacation mode" — empirically on i-soft K SAFE+ it
-    # also reflects leakage protection, so we use a generic label.
-    mode_raw = result.get("holiday_mode_raw")
-    if result.get("regeneration_active"):
-        result["status_text"] = "regenerating"
-    elif mode_raw == 9 or result.get("water_lock_active"):
-        result["status_text"] = "valve_locked"
-    elif mode_raw in (3, 5):
-        result["status_text"] = "leakage_protection"
-    else:
-        result["status_text"] = "normal"
-
+    result["status_text"] = _status(result)
     return result
+
+
+def _status(values: dict[str, Any]) -> str | None:
+    """The status derived from the parsed values; None when none of them was read.
+
+    The byte at register 792 [38:40] encodes the active operating-mode on
+    i-soft K SAFE+: 0=off, 3=leakage protection / limited usage (mode 1),
+    5=mode 2, 9=valve fully locked. On older i-soft SAFE+ models the same
+    byte was labelled "vacation mode" — empirically on i-soft K SAFE+ it
+    also reflects leakage protection, so we use a generic label.
+    """
+    if not values.keys() & {
+        "regeneration_active",
+        "water_lock_active",
+        "holiday_mode_raw",
+    }:
+        # Nothing is known about the valve: no all-clear.
+        return None
+    mode_raw = values.get("holiday_mode_raw")
+    if values.get("regeneration_active"):
+        return "regenerating"
+    if mode_raw == 9 or values.get("water_lock_active"):
+        return "valve_locked"
+    if mode_raw in (3, 5):
+        return "leakage_protection"
+    return "normal"
