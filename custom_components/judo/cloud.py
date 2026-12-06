@@ -18,7 +18,6 @@ import logging
 from typing import Any
 
 import aiohttp
-import async_timeout
 
 from .const import CLOUD_BASE_URL, REQUEST_TIMEOUT
 
@@ -61,7 +60,7 @@ class JudoCloud:
             "&nohash=Service&role=customer"
         )
         try:
-            async with async_timeout.timeout(REQUEST_TIMEOUT):
+            async with asyncio.timeout(REQUEST_TIMEOUT):
                 async with self._session.get(url) as resp:
                     if resp.status != 200:
                         raise JudoCloudError(f"login HTTP {resp.status}")
@@ -90,7 +89,7 @@ class JudoCloud:
             f"?token={token}&group=register&command=get%20device%20data"
         )
         try:
-            async with async_timeout.timeout(REQUEST_TIMEOUT):
+            async with asyncio.timeout(REQUEST_TIMEOUT):
                 async with self._session.get(url) as resp:
                     if resp.status != 200:
                         raise JudoCloudError(f"HTTP {resp.status}")
