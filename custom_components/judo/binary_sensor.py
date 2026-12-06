@@ -30,15 +30,11 @@ class JudoConnectivity(JudoEntity, BinarySensorEntity):
     _attr_translation_key = "connectivity"
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _always_available = True
 
     def __init__(self, coordinator: JudoCoordinator) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator, "connectivity")
-
-    @property
-    def available(self) -> bool:
-        """Always available: a failing module is shown as disconnected."""
-        return True
 
     @property
     def is_on(self) -> bool | None:

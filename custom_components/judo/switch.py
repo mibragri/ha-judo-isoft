@@ -35,20 +35,11 @@ class JudoVacationModeSwitch(JudoEntity, SwitchEntity, RestoreEntity):
     _attr_translation_key = "vacation_mode"
     _attr_assumed_state = True
     _attr_is_on = False
+    _always_available = True
 
     def __init__(self, coordinator: JudoCoordinator) -> None:
         """Initialize the switch."""
         super().__init__(coordinator, "vacation_mode")
-
-    @property
-    def available(self) -> bool:
-        """Always available: a failed refresh must not block an action.
-
-        Home Assistant skips unavailable entities in service calls, so an
-        automation closing the valve on a leak would silently do nothing. A
-        write that fails raises an error itself.
-        """
-        return True
 
     async def async_added_to_hass(self) -> None:
         """Restore the last requested state."""
