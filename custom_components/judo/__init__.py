@@ -19,6 +19,7 @@ from .const import (
     DOMAIN,
 )
 from .coordinator import (
+    JudoConfigEntry,
     JudoCoordinator,
     async_get_api,
     day_store,
@@ -41,7 +42,7 @@ PLATFORMS: list[Platform] = [
 LEGACY_DEVICE_IDENTIFIER = (DOMAIN, "judo")
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> bool:
     """Set up JUDO integration from a config entry.
 
     The connectivity module's firmware rate-limits API requests to ~11s
@@ -77,25 +78,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         api,
         model=model,
         cloud=cloud,
-        commissioning_date=parse_date(entry.data.get(CONF_COMMISSIONING_DATE)),
+        commissioning_date=parse_date(entry.options.get(CONF_COMMISSIONING_DATE)),
     )
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+    entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
     entry.async_create_background_task(
         hass, coordinator.async_refresh(), name="judo first refresh"
     )
     return True
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def _async_options_updated(hass: HomeAssistant, entry: JudoConfigEntry) -> None:
+    """Reload when the commissioning date changed in the options.
+
+    Reconfigure and reauth reload the entry themselves.
+    """
+    date = parse_date(entry.options.get(CONF_COMMISSIONING_DATE))
+    if date != entry.runtime_data.commissioning_date:
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> bool:
     """Unload a config entry."""
-    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unloaded:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
-    return unloaded
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
-async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+async def async_remove_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> None:
     """Remove the stored counters along with the entry."""
     await day_store(hass, entry.entry_id).async_remove()
 
@@ -103,15 +112,23 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Migrate an entry created by an earlier version.
 
-    1.1 -> 1.2: the device moves from the shared legacy identifier to the
-    device number. Entities and their unique ids stay, so history is kept.
+    1.1 -> 1.2 (0.3.0):
+    - the device moves from the shared legacy identifier to the device
+      number; entities and their unique ids stay, so history is kept;
+    - the commissioning date moves from the entry data to the options.
     """
     if entry.version > 1:
         # Written by a newer version of the integration (downgrade).
         return False
     if entry.minor_version < 2:
         _migrate_device(hass, entry, dr.async_get(hass))
-        hass.config_entries.async_update_entry(entry, minor_version=2)
+        data = dict(entry.data)
+        options = dict(entry.options)
+        if (commissioning := data.pop(CONF_COMMISSIONING_DATE, None)) is not None:
+            options[CONF_COMMISSIONING_DATE] = commissioning
+        hass.config_entries.async_update_entry(
+            entry, data=data, options=options, minor_version=2
+        )
         _LOGGER.debug("migrated %s to version 1.2", entry.title)
     return True
 

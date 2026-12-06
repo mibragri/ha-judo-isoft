@@ -1,25 +1,20 @@
 """DataUpdateCoordinator for the JUDO integration."""
-from __future__ import annotations
-
-import logging
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta
-from typing import Any
 
 from collections.abc import Awaitable, Mapping
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+import logging
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import device_registry as dr, issue_registry as ir
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.storage import Store
-from homeassistant.helpers.update_coordinator import (
-    DataUpdateCoordinator,
-    UpdateFailed,
-)
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .api import JudoApi, JudoApiAuthError, JudoApiError, Throttle
@@ -31,9 +26,14 @@ from .const import (
     MAX_REGENERATIONS_PER_S,
     MAX_WATER_L_PER_S,
 )
-from .daily import Ledger, advance, check
+from .daily import Counter, Ledger, advance, check
 
 _LOGGER = logging.getLogger(__name__)
+
+MANUFACTURER = "JUDO Wasseraufbereitung"
+DATA_THROTTLES = f"{DOMAIN}_throttles"
+
+type JudoConfigEntry = ConfigEntry[JudoCoordinator]
 
 
 @dataclass(slots=True)
@@ -49,31 +49,23 @@ class JudoData:
     service_contact: str | None = None
     total_water_m3: float | None = None
     soft_water_m3: float | None = None
-    operating_minutes: int | None = None
-    operating_hours: int | None = None
-    operating_days: int | None = None
-    operating_text: str | None = None
     daily_total_l: int | None = None
     daily_reset: datetime | None = None
+    operating_minutes: int | None = None
     # Set by the user, see CONF_COMMISSIONING_DATE.
     commissioning_date: date | None = None
     days_in_service: int | None = None
-    last_full_refresh: datetime | None = None
 
     # Cloud-derived (only populated when myjudo.eu credentials are configured).
     cloud_available: bool = False
     live_flow_l_per_h: int | None = None
     input_hardness_dh: int | None = None
     regeneration_count: int | None = None
-    regeneration_active: bool | None = None
     battery_backup_percent: int | None = None
     days_until_maintenance: int | None = None
-    status_text: str | None = None
-    # Raw debug values exposed as attributes on the status sensor.
-    cloud_status_attrs: dict[str, Any] | None = None
-
-
-DATA_THROTTLES = f"{DOMAIN}_throttles"
+    status: str | None = None
+    # Raw values behind the status, for diagnostics only.
+    cloud_raw: dict[str, Any] = field(default_factory=dict)
 
 
 def async_get_api(hass: HomeAssistant, data: Mapping[str, Any]) -> JudoApi:
@@ -105,9 +97,6 @@ async def async_write(action: Awaitable[None]) -> None:
             translation_key="write_failed",
             translation_placeholders={"error": str(err)},
         ) from err
-
-
-MANUFACTURER = "JUDO Wasseraufbereitung"
 
 
 def device_number(entry: ConfigEntry) -> str:
@@ -146,27 +135,26 @@ def device_is_shared(device: dr.DeviceEntry, entry_id: str) -> bool:
 
 
 def day_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
-    """Storage for today's count, so a restart does not reset the value."""
+    """Storage for the counters and today's count, so a restart keeps them."""
     return Store(hass, 1, f"{DOMAIN}.{entry_id}.daily_baseline")
 
 
 class JudoCoordinator(DataUpdateCoordinator[JudoData]):
     """Centrally fetches all values with controlled throttling."""
 
-    api: JudoApi
-
-    config_entry: ConfigEntry
+    config_entry: JudoConfigEntry
 
     def __init__(
         self,
         hass: HomeAssistant,
-        config_entry: ConfigEntry,
+        config_entry: JudoConfigEntry,
         api: JudoApi,
         *,
         model: str,
         cloud: JudoCloud | None = None,
         commissioning_date: date | None = None,
     ) -> None:
+        """Initialize the coordinator."""
         super().__init__(
             hass,
             _LOGGER,
@@ -186,8 +174,20 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         self._installation_date: datetime | None = None
         self._installation_date_read = False
         self._store = day_store(hass, config_entry.entry_id)
-        self._cloud_issue_raised = False
         self._ledger: Ledger | None = None
+        self._cloud_issue_raised = False
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Device identification used by all entities."""
+        return DeviceInfo(
+            identifiers={(DOMAIN, self.device_number)},
+            manufacturer=MANUFACTURER,
+            model=self.model,
+            name=f"JUDO {self.model}",
+            serial_number=self.device_number,
+            sw_version=self._software_version,
+        )
 
     async def _load_ledger(self) -> Ledger:
         """Counters and today's count as stored before the last restart."""
@@ -206,33 +206,6 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         if ledger != self._ledger:
             self._ledger = ledger
             await self._store.async_save(ledger.as_stored())
-
-    @property
-    def _cloud_issue_id(self) -> str:
-        return f"cloud_auth_failed_{self.config_entry.entry_id}"
-
-    def _cloud_auth_failed(self) -> None:
-        """Raise a repair issue once instead of a warning every cycle."""
-        if self._cloud_issue_raised:
-            return
-        _LOGGER.warning("myjudo.eu rejected the cloud credentials")
-        ir.async_create_issue(
-            self.hass,
-            DOMAIN,
-            self._cloud_issue_id,
-            is_fixable=False,
-            severity=ir.IssueSeverity.WARNING,
-            translation_key="cloud_auth_failed",
-            translation_placeholders={"title": self.config_entry.title},
-        )
-        self._cloud_issue_raised = True
-
-    def _cloud_auth_ok(self) -> None:
-        if self._cloud_issue_raised:
-            _LOGGER.info("myjudo.eu accepts the cloud credentials again")
-            self._cloud_issue_raised = False
-        # Also clears an issue left by the coordinator before a reload.
-        ir.async_delete_issue(self.hass, DOMAIN, self._cloud_issue_id)
 
     async def _load_static(self) -> None:
         """Read the device info that does not change, until each read succeeded."""
@@ -272,36 +245,42 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
             )
         try:
             await self._load_static()
-            data.software_version = self._software_version
-            data.installation_date = self._installation_date
             data.target_hardness = await self.api.get_target_hardness()
             salt = await self.api.get_salt()
-            data.salt_storage_mass_kg = salt["storage_mass_g"] / 1000
-            data.salt_range_days = salt["range_days"]
             try:
                 data.salt_warning_days = await self.api.get_salt_warning_days()
+            except JudoApiAuthError:
+                raise
             except JudoApiError:
                 data.salt_warning_days = None
             try:
                 data.service_contact = await self.api.get_service_contact()
+            except JudoApiAuthError:
+                raise
             except JudoApiError:
                 data.service_contact = None
             total_l = await self.api.get_total_water_l()
             soft_l = await self.api.get_soft_water_l()
-            op = await self.api.get_operating_time()
-            data.operating_minutes = op["minutes"]
-            data.operating_hours = op["hours"]
-            data.operating_days = op["days"]
-            data.operating_text = (
-                f"{op['days']}d {op['hours']}h {op['minutes']}min"
-            )
+            operating = await self.api.get_operating_time()
         except JudoApiAuthError as err:
             # Starts the reauthentication flow.
             raise ConfigEntryAuthFailed(
                 translation_domain=DOMAIN, translation_key="invalid_auth"
             ) from err
         except JudoApiError as err:
-            raise UpdateFailed(str(err)) from err
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="update_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
+
+        data.software_version = self._software_version
+        data.installation_date = self._installation_date
+        data.salt_storage_mass_kg = salt["storage_mass_g"] / 1000
+        data.salt_range_days = salt["range_days"]
+        data.operating_minutes = (
+            operating["days"] * 1440 + operating["hours"] * 60 + operating["minutes"]
+        )
 
         # Only plausible counter values are published (see daily.py).
         ledger = await self._load_ledger()
@@ -314,9 +293,7 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         soft = counters["soft"] = check(
             counters.get("soft"), soft_l, at, MAX_WATER_L_PER_S
         )
-        meter = advance(
-            ledger.day, now.date().isoformat(), total.value, now.isoformat()
-        )
+        meter = advance(ledger.day, now.date().isoformat(), total.value, now.isoformat())
         data.total_water_m3 = total.value / 1000
         data.soft_water_m3 = soft.value / 1000
         data.daily_total_l = meter.litres
@@ -327,58 +304,77 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         )
 
         if self.cloud is not None:
-            try:
-                cloud_state = await self.cloud.get_state()
-            except JudoCloudAuthError:
-                self._cloud_auth_failed()
-            except JudoCloudError as err:
-                _LOGGER.debug("cloud unavailable: %s", err)
-            else:
-                self._cloud_auth_ok()
-                data.cloud_available = True
-                data.live_flow_l_per_h = cloud_state.get("live_flow_l_per_h")
-                data.input_hardness_dh = cloud_state.get("input_hardness_dh")
-                regenerations = cloud_state.get("regeneration_count")
-                if regenerations is not None:
-                    counter = counters["regenerations"] = check(
-                        counters.get("regenerations"),
-                        regenerations,
-                        at,
-                        MAX_REGENERATIONS_PER_S,
-                    )
-                    data.regeneration_count = counter.value
-                data.regeneration_active = cloud_state.get("regeneration_active")
-                data.battery_backup_percent = cloud_state.get(
-                    "battery_backup_percent"
-                )
-                data.days_until_maintenance = cloud_state.get(
-                    "days_until_maintenance"
-                )
-                data.status_text = cloud_state.get("status_text")
-                data.cloud_status_attrs = {
-                    k: cloud_state.get(k)
-                    for k in (
-                        "holiday_mode_raw",
-                        "water_lock_raw",
-                        "water_lock_active",
-                        "regeneration_active",
-                        "index_792_hex",
-                    )
-                    if cloud_state.get(k) is not None
-                }
+            await self._update_cloud(self.cloud, data, counters, at)
 
         await self._save_ledger(Ledger(meter, counters))
-        data.last_full_refresh = dt_util.utcnow()
         return data
 
+    async def _update_cloud(
+        self,
+        cloud: JudoCloud,
+        data: JudoData,
+        counters: dict[str, Counter],
+        at: float,
+    ) -> None:
+        """Add the cloud values; a cloud failure leaves the local values alone."""
+        try:
+            state = await cloud.get_state()
+        except JudoCloudAuthError:
+            self._cloud_auth_failed()
+            return
+        except JudoCloudError as err:
+            _LOGGER.debug("cloud unavailable: %s", err)
+            return
+        self._cloud_auth_ok()
+        data.cloud_available = True
+        data.live_flow_l_per_h = state.get("live_flow_l_per_h")
+        data.input_hardness_dh = state.get("input_hardness_dh")
+        data.battery_backup_percent = state.get("battery_backup_percent")
+        data.days_until_maintenance = state.get("days_until_maintenance")
+        data.status = state.get("status_text")
+        if (regenerations := state.get("regeneration_count")) is not None:
+            counter = counters["regenerations"] = check(
+                counters.get("regenerations"),
+                regenerations,
+                at,
+                MAX_REGENERATIONS_PER_S,
+            )
+            data.regeneration_count = counter.value
+        data.cloud_raw = {
+            key: state[key]
+            for key in (
+                "holiday_mode_raw",
+                "water_lock_raw",
+                "water_lock_active",
+                "regeneration_active",
+                "index_792_hex",
+            )
+            if state.get(key) is not None
+        }
+
     @property
-    def device_info(self) -> DeviceInfo:
-        """Device identification used by all entities."""
-        return DeviceInfo(
-            identifiers={(DOMAIN, self.device_number)},
-            manufacturer=MANUFACTURER,
-            model=self.model,
-            name=f"JUDO {self.model}",
-            serial_number=self.device_number,
-            sw_version=self._software_version,
+    def _cloud_issue_id(self) -> str:
+        return f"cloud_auth_failed_{self.config_entry.entry_id}"
+
+    def _cloud_auth_failed(self) -> None:
+        """Raise a repair issue once instead of a warning every cycle."""
+        if self._cloud_issue_raised:
+            return
+        _LOGGER.warning("myjudo.eu rejected the cloud credentials")
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self._cloud_issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="cloud_auth_failed",
+            translation_placeholders={"title": self.config_entry.title},
         )
+        self._cloud_issue_raised = True
+
+    def _cloud_auth_ok(self) -> None:
+        if self._cloud_issue_raised:
+            _LOGGER.info("myjudo.eu accepts the cloud credentials again")
+            self._cloud_issue_raised = False
+        # Also clears an issue left by the coordinator before a reload.
+        ir.async_delete_issue(self.hass, DOMAIN, self._cloud_issue_id)

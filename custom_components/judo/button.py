@@ -1,71 +1,74 @@
 """Button entities (stateless actions)."""
-from __future__ import annotations
 
-from homeassistant.components.button import ButtonEntity
-from homeassistant.config_entries import ConfigEntry
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DOMAIN
-from .coordinator import JudoCoordinator, async_write
+from .api import JudoApi
+from .coordinator import JudoConfigEntry, JudoCoordinator, async_write
+from .entity import JudoEntity
+
+# Writes go one at a time; the module serializes them anyway.
+PARALLEL_UPDATES = 1
+
+
+@dataclass(kw_only=True, frozen=True)
+class JudoButtonDescription(ButtonEntityDescription):
+    """Describes a JUDO button."""
+
+    press_fn: Callable[[JudoApi], Awaitable[None]]
+    # Refresh afterwards, so the cloud status shows the result sooner.
+    refresh: bool = False
+
+
+BUTTONS: tuple[JudoButtonDescription, ...] = (
+    JudoButtonDescription(
+        key="regeneration",
+        translation_key="regeneration",
+        press_fn=lambda api: api.start_regeneration(),
+        refresh=True,
+    ),
+    # Activate leakage protection (close the main water valve).
+    JudoButtonDescription(
+        key="leakage_close",
+        translation_key="leakage_close",
+        press_fn=lambda api: api.close_leakage_valve(),
+    ),
+    # Deactivate leakage protection (open the main water valve).
+    JudoButtonDescription(
+        key="leakage_open",
+        translation_key="leakage_open",
+        press_fn=lambda api: api.open_leakage_valve(),
+    ),
+)
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    entry: JudoConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    coordinator: JudoCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(
-        [
-            JudoRegenerationButton(coordinator, entry.entry_id),
-            JudoLeakageCloseButton(coordinator, entry.entry_id),
-            JudoLeakageOpenButton(coordinator, entry.entry_id),
-        ]
-    )
+    """Set up the buttons of a config entry."""
+    async_add_entities(JudoButton(entry.runtime_data, desc) for desc in BUTTONS)
 
 
-class _JudoButton(ButtonEntity):
-    _attr_has_entity_name = True
+class JudoButton(JudoEntity, ButtonEntity):
+    """An action on the unit."""
 
-    def __init__(self, coordinator: JudoCoordinator, entry_id: str, key: str) -> None:
-        self._coordinator = coordinator
-        self._attr_unique_id = f"{entry_id}_{key}"
-        self._attr_device_info = coordinator.device_info
+    entity_description: JudoButtonDescription
 
-
-class JudoRegenerationButton(_JudoButton):
-    _attr_translation_key = "regeneration"
-    _attr_icon = "mdi:autorenew"
-
-    def __init__(self, coordinator: JudoCoordinator, entry_id: str) -> None:
-        super().__init__(coordinator, entry_id, "regeneration")
+    def __init__(
+        self, coordinator: JudoCoordinator, description: JudoButtonDescription
+    ) -> None:
+        """Initialize the button."""
+        super().__init__(coordinator, description.key)
+        self.entity_description = description
 
     async def async_press(self) -> None:
-        await async_write(self._coordinator.api.start_regeneration())
-        await self._coordinator.async_request_refresh()
-
-
-class JudoLeakageCloseButton(_JudoButton):
-    """Activate leakage protection (close the main water valve)."""
-
-    _attr_translation_key = "leakage_close"
-    _attr_icon = "mdi:water-off"
-
-    def __init__(self, coordinator: JudoCoordinator, entry_id: str) -> None:
-        super().__init__(coordinator, entry_id, "leakage_close")
-
-    async def async_press(self) -> None:
-        await async_write(self._coordinator.api.close_leakage_valve())
-
-
-class JudoLeakageOpenButton(_JudoButton):
-    """Deactivate leakage protection (open the main water valve)."""
-
-    _attr_translation_key = "leakage_open"
-    _attr_icon = "mdi:water-check"
-
-    def __init__(self, coordinator: JudoCoordinator, entry_id: str) -> None:
-        super().__init__(coordinator, entry_id, "leakage_open")
-
-    async def async_press(self) -> None:
-        await async_write(self._coordinator.api.open_leakage_valve())
+        """Send the action to the module."""
+        await async_write(self.entity_description.press_fn(self.coordinator.api))
+        if self.entity_description.refresh:
+            await self.coordinator.async_request_refresh()

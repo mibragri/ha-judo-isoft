@@ -1,10 +1,8 @@
 """Sensor entities for JUDO."""
-from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import datetime
-from typing import Any
+from dataclasses import dataclass, replace
+from datetime import date, datetime
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -12,39 +10,55 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     PERCENTAGE,
+    EntityCategory,
     UnitOfMass,
     UnitOfTime,
     UnitOfVolume,
     UnitOfVolumeFlowRate,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import EntityCategory
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.typing import StateType
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, STATUS_OPTIONS
-from .coordinator import JudoCoordinator, JudoData
+from .const import STATUS_OPTIONS
+from .coordinator import JudoConfigEntry, JudoCoordinator, JudoData
+from .entity import JudoEntity
+
+# Values come from the coordinator; nothing is fetched per entity.
+PARALLEL_UPDATES = 0
+
+DEGREES_DH = "°dH"
 
 
 @dataclass(kw_only=True, frozen=True)
 class JudoSensorDescription(SensorEntityDescription):
-    value_fn: Callable[[JudoData], Any]
+    """Describes a JUDO sensor."""
+
+    value_fn: Callable[[JudoData], StateType | date | datetime]
+    last_reset_fn: Callable[[JudoData], datetime | None] | None = None
     # Value comes from the optional cloud relay: unavailable when it fails.
     cloud: bool = False
-    attrs_fn: Callable[[JudoData], dict[str, Any] | None] | None = None
-    last_reset_fn: Callable[[JudoData], datetime | None] | None = None
+
+
+def _installation_date(data: JudoData) -> date | None:
+    """The date the user entered wins over the device's own, unreliable one."""
+    if data.commissioning_date is not None:
+        return data.commissioning_date
+    if data.installation_date is None:
+        return None
+    return dt_util.as_local(data.installation_date).date()
 
 
 SENSORS: tuple[JudoSensorDescription, ...] = (
     JudoSensorDescription(
         key="target_hardness",
         translation_key="target_hardness",
-        native_unit_of_measurement="°dH",
+        native_unit_of_measurement=DEGREES_DH,
         state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda d: d.target_hardness,
     ),
     JudoSensorDescription(
@@ -54,29 +68,28 @@ SENSORS: tuple[JudoSensorDescription, ...] = (
         native_unit_of_measurement=UnitOfMass.KILOGRAMS,
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=1,
-        value_fn=lambda d: d.salt_storage_mass_kg,
         entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda d: d.salt_storage_mass_kg,
     ),
     JudoSensorDescription(
         key="salt_range",
         translation_key="salt_range",
+        device_class=SensorDeviceClass.DURATION,
         native_unit_of_measurement=UnitOfTime.DAYS,
         state_class=SensorStateClass.MEASUREMENT,
-        icon="mdi:calendar-clock",
         value_fn=lambda d: d.salt_range_days,
     ),
     JudoSensorDescription(
         key="salt_warning_threshold",
         translation_key="salt_warning_threshold",
+        device_class=SensorDeviceClass.DURATION,
         native_unit_of_measurement=UnitOfTime.DAYS,
-        icon="mdi:bell-alert",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda d: d.salt_warning_days,
     ),
     JudoSensorDescription(
         key="service_contact",
         translation_key="service_contact",
-        icon="mdi:phone",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda d: d.service_contact,
     ),
@@ -86,8 +99,8 @@ SENSORS: tuple[JudoSensorDescription, ...] = (
         device_class=SensorDeviceClass.WATER,
         native_unit_of_measurement=UnitOfVolume.CUBIC_METERS,
         state_class=SensorStateClass.TOTAL_INCREASING,
-        value_fn=lambda d: d.total_water_m3,
         suggested_display_precision=2,
+        value_fn=lambda d: d.total_water_m3,
     ),
     JudoSensorDescription(
         key="soft_water",
@@ -95,15 +108,20 @@ SENSORS: tuple[JudoSensorDescription, ...] = (
         device_class=SensorDeviceClass.WATER,
         native_unit_of_measurement=UnitOfVolume.CUBIC_METERS,
         state_class=SensorStateClass.TOTAL_INCREASING,
-        value_fn=lambda d: d.soft_water_m3,
         suggested_display_precision=2,
+        value_fn=lambda d: d.soft_water_m3,
     ),
     JudoSensorDescription(
         key="operating_time",
         translation_key="operating_time",
-        value_fn=lambda d: d.operating_text,
-        # device counter; meaning depends on model (see README)
-        entity_registry_enabled_default=True,
+        # Device counter whose meaning depends on the model (see README).
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        suggested_unit_of_measurement=UnitOfTime.DAYS,
+        suggested_display_precision=1,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=lambda d: d.operating_minutes,
     ),
     JudoSensorDescription(
         key="daily_water",
@@ -120,16 +138,10 @@ SENSORS: tuple[JudoSensorDescription, ...] = (
         key="installation_date",
         translation_key="installation_date",
         device_class=SensorDeviceClass.DATE,
-        # The date the user entered wins over the device's own, unreliable one.
-        value_fn=lambda d: d.commissioning_date
-        or (
-            dt_util.as_local(d.installation_date).date()
-            if d.installation_date
-            else None
-        ),
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=_installation_date,
     ),
 )
-
 
 # Only added when the user has entered a commissioning date.
 COMMISSIONING_SENSORS: tuple[JudoSensorDescription, ...] = (
@@ -142,126 +154,119 @@ COMMISSIONING_SENSORS: tuple[JudoSensorDescription, ...] = (
     ),
 )
 
-
 # Sensors that depend on the cloud relay (myjudo.eu). Only added when cloud
-# credentials are configured — see async_setup_entry.
+# credentials are configured.
 CLOUD_SENSORS: tuple[JudoSensorDescription, ...] = (
     JudoSensorDescription(
-        cloud=True,
         key="live_flow",
         translation_key="live_flow",
         device_class=SensorDeviceClass.VOLUME_FLOW_RATE,
         native_unit_of_measurement=UnitOfVolumeFlowRate.LITERS_PER_HOUR,
         state_class=SensorStateClass.MEASUREMENT,
-        icon="mdi:waves-arrow-right",
+        cloud=True,
         value_fn=lambda d: d.live_flow_l_per_h,
     ),
     JudoSensorDescription(
-        cloud=True,
         key="input_hardness",
         translation_key="input_hardness",
-        native_unit_of_measurement="°dH",
+        native_unit_of_measurement=DEGREES_DH,
         state_class=SensorStateClass.MEASUREMENT,
-        icon="mdi:water-plus",
+        cloud=True,
         value_fn=lambda d: d.input_hardness_dh,
     ),
     JudoSensorDescription(
-        cloud=True,
         key="regeneration_count",
         translation_key="regeneration_count",
         state_class=SensorStateClass.TOTAL_INCREASING,
-        icon="mdi:water-sync",
         entity_category=EntityCategory.DIAGNOSTIC,
+        cloud=True,
         value_fn=lambda d: d.regeneration_count,
     ),
     JudoSensorDescription(
-        cloud=True,
         key="battery_backup",
         translation_key="battery_backup",
         device_class=SensorDeviceClass.BATTERY,
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
         entity_category=EntityCategory.DIAGNOSTIC,
+        cloud=True,
         value_fn=lambda d: d.battery_backup_percent,
     ),
     JudoSensorDescription(
-        cloud=True,
         key="days_until_maintenance",
         translation_key="days_until_maintenance",
+        device_class=SensorDeviceClass.DURATION,
         native_unit_of_measurement=UnitOfTime.DAYS,
-        icon="mdi:account-wrench",
         entity_category=EntityCategory.DIAGNOSTIC,
+        cloud=True,
         value_fn=lambda d: d.days_until_maintenance,
     ),
     JudoSensorDescription(
-        cloud=True,
         key="status",
         translation_key="status",
         device_class=SensorDeviceClass.ENUM,
         options=STATUS_OPTIONS,
-        icon="mdi:information-outline",
-        value_fn=lambda d: d.status_text,
-        attrs_fn=lambda d: d.cloud_status_attrs,
+        cloud=True,
+        value_fn=lambda d: d.status,
     ),
 )
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    entry: JudoConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    coordinator: JudoCoordinator = hass.data[DOMAIN][entry.entry_id]
-    descriptions: list[JudoSensorDescription] = list(SENSORS)
+    """Set up the sensors of a config entry."""
+    coordinator = entry.runtime_data
+    descriptions = list(SENSORS)
     if coordinator.commissioning_date is not None:
         descriptions.extend(COMMISSIONING_SENSORS)
+    else:
+        # Without the user's date only the device's unreliable one is left.
+        descriptions = [
+            replace(desc, entity_registry_enabled_default=False)
+            if desc.key == "installation_date"
+            else desc
+            for desc in descriptions
+        ]
     if coordinator.cloud is not None:
         descriptions.extend(CLOUD_SENSORS)
-    async_add_entities(
-        JudoSensor(coordinator, entry.entry_id, desc) for desc in descriptions
-    )
+    async_add_entities(JudoSensor(coordinator, desc) for desc in descriptions)
 
 
-class JudoSensor(CoordinatorEntity[JudoCoordinator], SensorEntity):
-    _attr_has_entity_name = True
+class JudoSensor(JudoEntity, SensorEntity):
+    """A value of the unit."""
+
     entity_description: JudoSensorDescription
 
     def __init__(
-        self,
-        coordinator: JudoCoordinator,
-        entry_id: str,
-        description: JudoSensorDescription,
+        self, coordinator: JudoCoordinator, description: JudoSensorDescription
     ) -> None:
-        super().__init__(coordinator)
+        """Initialize the sensor."""
+        super().__init__(coordinator, description.key)
         self.entity_description = description
-        self._attr_unique_id = f"{entry_id}_{description.key}"
-        self._attr_device_info = coordinator.device_info
 
     @property
     def available(self) -> bool:
         """Cloud values are unavailable while the cloud relay fails."""
-        if not super().available:
-            return False
-        if not self.entity_description.cloud or self.coordinator.data is None:
-            return True
-        return self.coordinator.data.cloud_available
+        available = super().available
+        data = self.coordinator.data
+        if not available or not self.entity_description.cloud or data is None:
+            return available
+        return data.cloud_available
 
     @property
-    def native_value(self) -> Any:
+    def native_value(self) -> StateType | date | datetime:
+        """The current value."""
         if self.coordinator.data is None:
             return None
         return self.entity_description.value_fn(self.coordinator.data)
 
     @property
     def last_reset(self) -> datetime | None:
+        """Start of the current count, for the daily consumption."""
         fn = self.entity_description.last_reset_fn
-        if fn is None or self.coordinator.data is None:
-            return None
-        return fn(self.coordinator.data)
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any] | None:
-        fn = self.entity_description.attrs_fn
         if fn is None or self.coordinator.data is None:
             return None
         return fn(self.coordinator.data)

@@ -9,7 +9,7 @@ import asyncio
 from collections.abc import Generator
 import re
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 from aiohttp import ClientConnectionError
 from freezegun.api import FrozenDateTimeFactory
@@ -179,6 +179,17 @@ def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
 def no_rate_limit_wait() -> Generator[None]:
     """Do not wait the module's rate-limit gap in tests."""
     with patch("custom_components.judo.api.MIN_API_GAP", 0):
+        yield
+
+
+@pytest.fixture
+def entity_registry_enabled_by_default() -> Generator[None]:
+    """Create every entity enabled, also those disabled by default."""
+    with patch(
+        "homeassistant.helpers.entity.Entity.entity_registry_enabled_default",
+        new_callable=PropertyMock,
+        return_value=True,
+    ):
         yield
 
 

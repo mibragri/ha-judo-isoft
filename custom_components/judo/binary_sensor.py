@@ -1,37 +1,39 @@
-"""Binary sensors for JUDO (e.g. connectivity status)."""
-from __future__ import annotations
+"""Binary sensors for JUDO (connectivity)."""
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import DOMAIN
-from .coordinator import JudoCoordinator
+from .coordinator import JudoConfigEntry, JudoCoordinator
+from .entity import JudoEntity
+
+# Values come from the coordinator; nothing is fetched per entity.
+PARALLEL_UPDATES = 0
 
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    entry: JudoConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    coordinator: JudoCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([JudoConnectivity(coordinator, entry.entry_id)])
+    """Set up the binary sensors of a config entry."""
+    async_add_entities([JudoConnectivity(entry.runtime_data)])
 
 
-class JudoConnectivity(CoordinatorEntity[JudoCoordinator], BinarySensorEntity):
-    _attr_has_entity_name = True
+class JudoConnectivity(JudoEntity, BinarySensorEntity):
+    """Whether the connectivity module answers."""
+
     _attr_translation_key = "connectivity"
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
 
-    def __init__(self, coordinator: JudoCoordinator, entry_id: str) -> None:
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{entry_id}_connectivity"
-        self._attr_device_info = coordinator.device_info
+    def __init__(self, coordinator: JudoCoordinator) -> None:
+        """Initialize the sensor."""
+        super().__init__(coordinator, "connectivity")
 
     @property
     def available(self) -> bool:
