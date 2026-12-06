@@ -67,6 +67,16 @@ class JudoButton(JudoEntity, ButtonEntity):
         super().__init__(coordinator, description.key)
         self.entity_description = description
 
+    @property
+    def available(self) -> bool:
+        """Always available: a failed refresh must not block an action.
+
+        Home Assistant skips unavailable entities in service calls, so an
+        automation closing the valve on a leak would silently do nothing. A
+        write that fails raises an error itself.
+        """
+        return True
+
     async def async_press(self) -> None:
         """Send the action to the module."""
         await async_write(self.entity_description.press_fn(self.coordinator.api))
