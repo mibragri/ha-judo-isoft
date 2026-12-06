@@ -8,7 +8,6 @@ from datetime import datetime
 from typing import Any
 
 import aiohttp
-import async_timeout
 
 from .const import (
     MIN_API_GAP,
@@ -73,7 +72,7 @@ class JudoApi:
                 _LOGGER.debug("Throttle: waiting %.1fs before %s", wait, register)
                 await asyncio.sleep(wait)
             try:
-                async with async_timeout.timeout(REQUEST_TIMEOUT):
+                async with asyncio.timeout(REQUEST_TIMEOUT):
                     async with self._session.request(
                         method, url, auth=self._auth, allow_redirects=False
                     ) as resp:
