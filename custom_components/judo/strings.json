@@ -84,6 +84,15 @@
       },
       "service_contact": {
         "name": "Service contact"
+      },
+      "status": {
+        "name": "Status",
+        "state": {
+          "normal": "Normal",
+          "regenerating": "Regenerating",
+          "valve_locked": "Valve locked",
+          "leakage_protection": "Leakage protection"
+        }
       }
     },
     "binary_sensor": {
