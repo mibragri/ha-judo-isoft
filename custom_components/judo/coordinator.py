@@ -217,16 +217,12 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
             except JudoApiError as err:
                 _LOGGER.debug("software version unavailable: %s", err)
             else:
-                dev_reg = dr.async_get(self.hass)
-                device = entry_device(
-                    dev_reg,
-                    (DOMAIN, self.device_number),
-                    self.config_entry.entry_id,
+                # The entities registered the device before the first refresh.
+                dr.async_get(self.hass).async_get_or_create(
+                    config_entry_id=self.config_entry.entry_id,
+                    identifiers={(DOMAIN, self.device_number)},
+                    sw_version=self._software_version,
                 )
-                if device is not None:
-                    dev_reg.async_update_device(
-                        device.id, sw_version=self._software_version
-                    )
         if not self._installation_date_read:
             try:
                 self._installation_date = await self.api.get_installation_date()

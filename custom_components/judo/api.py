@@ -44,8 +44,6 @@ class JudoApiAuthError(JudoApiError):
 
 def _le_int(hexstr: str) -> int:
     """Parse a hex string as a little-endian unsigned integer."""
-    if not hexstr:
-        raise ValueError("no data")
     return int.from_bytes(bytes.fromhex(hexstr), "little")
 
 

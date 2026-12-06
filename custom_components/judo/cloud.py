@@ -150,11 +150,8 @@ def _is_rejection(payload: dict[str, Any]) -> bool:
 
 def _le_int(hexstr: str, start: int, end: int) -> int | None:
     """Parse a little-endian unsigned integer from a hex sub-string."""
-    chunk = hexstr[start:end]
-    if not chunk:
-        return None
     try:
-        return int.from_bytes(bytes.fromhex(chunk), "little")
+        return int.from_bytes(bytes.fromhex(hexstr[start:end]), "little")
     except ValueError:
         return None
 
