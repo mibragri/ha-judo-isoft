@@ -1,0 +1,2 @@
+# Tests against the oldest supported Home Assistant release (hacs.json), Python 3.13.
+pytest-homeassistant-custom-component==0.13.243

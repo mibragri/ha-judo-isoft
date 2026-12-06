@@ -1,0 +1,6 @@
+# Test and lint tools (current Home Assistant). Install into a virtualenv:
+#   python3.14 -m venv .venv && .venv/bin/pip install -r requirements_test.txt
+pytest-homeassistant-custom-component==0.13.375
+pytest-cov==7.1.0
+ruff==0.17.6
+mypy==2.4.1
