@@ -32,6 +32,8 @@ from .coordinator import JudoCoordinator, JudoData
 @dataclass(kw_only=True, frozen=True)
 class JudoSensorDescription(SensorEntityDescription):
     value_fn: Callable[[JudoData], Any]
+    # Value comes from the optional cloud relay: unavailable when it fails.
+    cloud: bool = False
     attrs_fn: Callable[[JudoData], dict[str, Any] | None] | None = None
     last_reset_fn: Callable[[JudoData], datetime | None] | None = None
 
@@ -140,6 +142,7 @@ COMMISSIONING_SENSORS: tuple[JudoSensorDescription, ...] = (
 # credentials are configured — see async_setup_entry.
 CLOUD_SENSORS: tuple[JudoSensorDescription, ...] = (
     JudoSensorDescription(
+        cloud=True,
         key="live_flow",
         translation_key="live_flow",
         device_class=SensorDeviceClass.VOLUME_FLOW_RATE,
@@ -149,6 +152,7 @@ CLOUD_SENSORS: tuple[JudoSensorDescription, ...] = (
         value_fn=lambda d: d.live_flow_l_per_h,
     ),
     JudoSensorDescription(
+        cloud=True,
         key="input_hardness",
         translation_key="input_hardness",
         native_unit_of_measurement="°dH",
@@ -157,6 +161,7 @@ CLOUD_SENSORS: tuple[JudoSensorDescription, ...] = (
         value_fn=lambda d: d.input_hardness_dh,
     ),
     JudoSensorDescription(
+        cloud=True,
         key="regeneration_count",
         translation_key="regeneration_count",
         state_class=SensorStateClass.TOTAL_INCREASING,
@@ -165,6 +170,7 @@ CLOUD_SENSORS: tuple[JudoSensorDescription, ...] = (
         value_fn=lambda d: d.regeneration_count,
     ),
     JudoSensorDescription(
+        cloud=True,
         key="battery_backup",
         translation_key="battery_backup",
         device_class=SensorDeviceClass.BATTERY,
@@ -174,6 +180,7 @@ CLOUD_SENSORS: tuple[JudoSensorDescription, ...] = (
         value_fn=lambda d: d.battery_backup_percent,
     ),
     JudoSensorDescription(
+        cloud=True,
         key="days_until_maintenance",
         translation_key="days_until_maintenance",
         native_unit_of_measurement=UnitOfTime.DAYS,
@@ -182,6 +189,7 @@ CLOUD_SENSORS: tuple[JudoSensorDescription, ...] = (
         value_fn=lambda d: d.days_until_maintenance,
     ),
     JudoSensorDescription(
+        cloud=True,
         key="status",
         translation_key="status",
         icon="mdi:information-outline",
@@ -221,6 +229,15 @@ class JudoSensor(CoordinatorEntity[JudoCoordinator], SensorEntity):
         self.entity_description = description
         self._attr_unique_id = f"{entry_id}_{description.key}"
         self._attr_device_info = coordinator.device_info
+
+    @property
+    def available(self) -> bool:
+        """Cloud values are unavailable while the cloud relay fails."""
+        if not super().available:
+            return False
+        if not self.entity_description.cloud or self.coordinator.data is None:
+            return True
+        return self.coordinator.data.cloud_available
 
     @property
     def native_value(self) -> Any:
