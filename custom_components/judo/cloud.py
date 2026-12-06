@@ -10,7 +10,6 @@ Wire protocol reverse-engineered from
 github.com/danielegger1/Judo-i-soft-save-plus-appdaemon (appdaemon script
 for i-soft SAFE+).
 """
-from __future__ import annotations
 
 import asyncio
 import hashlib
