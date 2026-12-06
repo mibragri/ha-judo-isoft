@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.judo import _migrate_device, async_migrate_entry
@@ -233,19 +234,27 @@ async def test_migration_of_two_installations(
 
 
 async def test_migration_moves_entities_to_an_existing_device(
-    hass: HomeAssistant,
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A device with the device number already exists (very early versions)."""
+    """A device with the device number already exists (very early versions).
+
+    The legacy device is removed with the current API, without a deprecation
+    warning (D1).
+    """
     entry = make_entry(minor_version=1)
     entry.add_to_hass(hass)
     entities = _register_legacy(hass, entry)
+    legacy_id = entities["total_water"].device_id
     existing = dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id, identifiers={(DOMAIN, DEVICE_NUMBER)}
     )
     assert await async_migrate_entry(hass, entry)
     assert _device(hass, entry, LEGACY) is None
+    assert dr.async_get(hass).async_get(legacy_id) is None
     for old in entities.values():
         assert er.async_get(hass).async_get(old.entity_id).device_id == existing.id
+    assert "async_update_device" not in caplog.text
+    assert "will stop working" not in caplog.text
 
 
 async def test_migration_without_a_legacy_device(

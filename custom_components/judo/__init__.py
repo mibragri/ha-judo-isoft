@@ -172,4 +172,9 @@ def _migrate_device(
     ):
         if entity.config_entry_id == entry.entry_id:
             ent_reg.async_update_entity(entity.entity_id, device_id=target.id)
-    dev_reg.async_update_device(legacy.id, remove_config_entry_id=entry.entry_id)
+    if device_is_shared(legacy, entry.entry_id):
+        # Before 2026.8 only: the other installations keep the legacy device,
+        # and removing an entry from a device is the API for that.
+        dev_reg.async_update_device(legacy.id, remove_config_entry_id=entry.entry_id)
+    else:
+        dev_reg.async_remove_device(legacy.id)
