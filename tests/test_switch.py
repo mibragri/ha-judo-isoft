@@ -1,17 +1,22 @@
 """Tests for the vacation mode switch."""
 
 import pytest
+from pytest_homeassistant_custom_component.common import mock_restore_cache
+
+from custom_components.judo.const import DOMAIN
 
 from homeassistant.components.switch import DOMAIN as SWITCH_DOMAIN
 from homeassistant.const import (
+    ATTR_ASSUMED_STATE,
     ATTR_ENTITY_ID,
     SERVICE_TURN_OFF,
     SERVICE_TURN_ON,
     STATE_OFF,
     STATE_ON,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 
 from .conftest import FakeJudo, entity_id, make_entry, setup_entry
 
@@ -50,3 +55,22 @@ async def test_failed_write_raises_and_keeps_the_state(
         )
     assert err.value.translation_key == "write_failed"
     assert hass.states.get(eid).state == before
+
+
+async def test_state_is_restored_and_marked_as_assumed(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """The module has no read-back: the last state survives a restart (J11)."""
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    eid = registry.async_get_or_create(
+        "switch", DOMAIN, f"{entry.entry_id}_vacation_mode", config_entry=entry
+    ).entity_id
+    mock_restore_cache(hass, [State(eid, STATE_ON)])
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    current = hass.states.get(eid)
+    assert current.state == STATE_ON
+    assert current.attributes[ATTR_ASSUMED_STATE] is True
+    assert judo.writes == []
