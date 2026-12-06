@@ -224,9 +224,10 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
     def seed_counter(self, key: str, value: int, at: float) -> None:
         """A counter sensor's state before the restart.
 
-        Used when the stored counters have no value for it (an installation
-        upgraded from 0.2.x, or a lost storage file), so its first reading is
-        checked against the last published value.
+        Used when the stored counters have no value for it (a lost storage
+        file), so its first reading is checked against the last published
+        value. 0.2.x sensors kept no restore data; after that upgrade only the
+        total counter is guarded, by the stored day count (Ledger.from_stored).
         """
         self._seeds[key] = Counter(value, at)
 

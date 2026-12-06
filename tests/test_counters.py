@@ -218,14 +218,13 @@ async def test_seed_uses_the_native_value_not_the_display_unit(
     "last",
     [
         ("0.0", 0.0, "m³"),
-        ("unknown", "unknown", "m³"),
         ("100.0", 100.0, "L"),
     ],
 )
 async def test_unusable_last_values_are_no_seed(
     hass: HomeAssistant, judo: FakeJudo, last: tuple[str, Any, str | None]
 ) -> None:
-    """0, a non-number or a foreign native unit guards nothing."""
+    """0 or a foreign native unit guards nothing."""
     entry = make_entry()
     entry.add_to_hass(hass)
     _restore(hass, entry, {"total_water": last})

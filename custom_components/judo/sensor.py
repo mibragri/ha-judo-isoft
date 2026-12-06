@@ -3,7 +3,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime
-from decimal import Decimal
 
 from homeassistant.components.sensor import (
     RestoreSensor,
@@ -307,13 +306,10 @@ class JudoCounterSensor(JudoSensor, RestoreSensor):
         if last.native_unit_of_measurement != desc.native_unit_of_measurement:
             return
         native = last.native_value
-        if not isinstance(native, (int, float, Decimal, str)):
+        # The sensors publish numbers; an unknown state is stored as None.
+        if not isinstance(native, (int, float)):
             return
-        try:
-            value = round(float(native) * desc.scale)
-        except ValueError:  # "unknown" or "unavailable"
-            return
-        if value > 0:
+        if (value := round(native * desc.scale)) > 0:
             self.coordinator.seed_counter(
                 desc.counter, value, last_state.last_updated.timestamp()
             )
