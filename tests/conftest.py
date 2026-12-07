@@ -178,6 +178,16 @@ def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
 
 
 @pytest.fixture(autouse=True)
+def fixed_start_time(freezer: FrozenDateTimeFactory) -> None:
+    """Start every test at the same instant, far from midnight in the test time zone.
+
+    The harness runs in US/Pacific; a test started late in the evening there crossed
+    midnight while advancing the clock and reset the daily counters.
+    """
+    freezer.move_to("2026-10-12 12:00:00+00:00")
+
+
+@pytest.fixture(autouse=True)
 def no_rate_limit_wait() -> Generator[None]:
     """Do not wait the module's rate-limit gap in tests."""
     with patch("custom_components.judo.api.MIN_API_GAP", 0):
