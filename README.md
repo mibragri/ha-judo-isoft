@@ -125,7 +125,7 @@ Long-term statistics of the removed entities stay in the recorder database until
 - **All entities unavailable, *Connected* is off:** the module does not answer. Check that its IP address has not changed (DHCP) and use **Reconfigure** if it has. Opening the module's web interface at the same time can trip its rate limit; close it and wait one cycle.
 - **Module unreachable when Home Assistant starts:** the integration loads anyway; *Connected* shows off and the other entities are unavailable until the module answers. Buttons and the vacation switch stay usable and report an error if the module does not answer.
 - **Cloud sensors unavailable:** myjudo.eu did not answer in the last cycle, or rejected the credentials (see *Repairs*). Local sensors are not affected.
-- **Status unknown:** the cloud answered without a readable operating mode, or with a mode value the integration does not know, so nothing is known about the valve. A running regeneration is still shown.
+- **Status unknown:** the cloud answered without a readable operating mode or water-lock value, or with a mode the integration does not know, so nothing is known about the valve. A running regeneration or a water lock reported by the cloud is still shown.
 - **Diagnostics:** *Settings → Devices & services → JUDO →* three-dot menu → **Download diagnostics**. Addresses, credentials, the device number and the service contact are removed from the file; please attach it to bug reports.
 - **Debug logging:** add `custom_components.judo: debug` under `logger: logs:` in `configuration.yaml`.
 
