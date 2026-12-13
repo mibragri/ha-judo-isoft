@@ -50,8 +50,13 @@ class JudoApiEmptyError(JudoApiError):
     """The module answered without data (unsupported register or rate limit)."""
 
 
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+
+
 def le_int(hexstr: str) -> int:
-    """Parse a hex string as a little-endian unsigned integer."""
+    """Parse one or more contiguous hex bytes as a little-endian unsigned integer."""
+    if not hexstr or len(hexstr) % 2 or not set(hexstr) <= _HEX_DIGITS:
+        raise ValueError("expected complete hex bytes without whitespace")
     return int.from_bytes(bytes.fromhex(hexstr), "little")
 
 
