@@ -7,7 +7,13 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
-from custom_components.judo.api import JudoApi, JudoApiAuthError, JudoApiError, Throttle
+from custom_components.judo.api import (
+    JudoApi,
+    JudoApiAuthError,
+    JudoApiError,
+    Throttle,
+    le_int,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -17,6 +23,18 @@ from .conftest import HOST, FakeJudo
 def make_api(hass: HomeAssistant) -> JudoApi:
     """An API client on the mocked session."""
     return JudoApi(HOST, "admin", "pw", async_get_clientsession(hass), Throttle())
+
+
+@pytest.mark.parametrize("value", ["", "0", "  ", "0G", " 1", "01  00"])
+def test_le_int_rejects_malformed_hex(value: str) -> None:
+    """Registers must contain complete hex bytes without whitespace."""
+    with pytest.raises(ValueError):
+        le_int(value)
+
+
+def test_le_int_decodes_little_endian_bytes() -> None:
+    """The first byte is the least significant."""
+    assert le_int("0100") == 1
 
 
 async def test_reads_parse_the_registers(hass: HomeAssistant, judo: FakeJudo) -> None:

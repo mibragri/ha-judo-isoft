@@ -65,6 +65,9 @@ async def test_login_answer_that_is_not_json_is_an_error(
         {"7": {"data": 5}, "93": {"data": None}, "790": {"data": ["x"]}},
         {"7": {"data": "zz"}, "790": {"data": "zz" * 28}, "791": {"data": "zz" * 33}},
         {"792": {"data": "zz" * 20}},
+        {"792": {"data": " " * 40}},
+        {"792": {"data": "00zz" + "00" * 18}},
+        {"792": {"data": "00" * 19 + "zz"}},
     ],
 )
 async def test_garbage_values_are_skipped(
@@ -198,32 +201,40 @@ async def test_login_failures_are_mapped(
         (cloud_payload(water_lock=1), "valve_locked"),
         (cloud_payload(mode=3), "leakage_protection"),
         (cloud_payload(mode=5), "leakage_protection"),
+        (cloud_payload(mode=1), None),
+        (cloud_payload(mode=255), None),
     ],
 )
 async def test_status_is_one_of_the_documented_states(
-    hass: HomeAssistant, cloud: FakeCloud, payload: dict, status: str
+    hass: HomeAssistant, cloud: FakeCloud, payload: dict, status: str | None
 ) -> None:
-    """The status uses the enum's option keys."""
+    """The status uses the enum's option keys or stays unknown."""
     cloud.payload = payload
     assert (await make_cloud(hass).get_state())["status_text"] == status
 
 
 @pytest.mark.parametrize(
-    ("missing", "status"),
-    [(("791", "792"), None), (("792",), "normal"), (("791",), "normal")],
+    ("missing", "regenerating", "status"),
+    [
+        (("791", "792"), False, None),
+        (("792",), False, None),
+        (("792",), True, "regenerating"),
+        (("791",), False, "normal"),
+    ],
 )
 async def test_status_needs_the_mode_registers(
     hass: HomeAssistant,
     cloud: FakeCloud,
     missing: tuple[str, ...],
+    regenerating: bool,
     status: str | None,
 ) -> None:
-    """Without 791 and 792 nothing is known about the valve: no status (J3-6)."""
-    payload = cloud_payload()
+    """791 alone can show regeneration, but only 792 can establish normal status."""
+    payload = cloud_payload(regenerating=regenerating)
     for index in missing:
         del payload["data"][0]["data"][0]["data"][index]
     cloud.payload = payload
-    assert (await make_cloud(hass).get_state()).get("status_text") == status
+    assert (await make_cloud(hass).get_state())["status_text"] == status
 
 
 async def test_timeout_is_a_cloud_error(
