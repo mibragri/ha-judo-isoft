@@ -4,3 +4,8 @@ pytest-homeassistant-custom-component==0.13.375
 pytest-cov==7.1.0
 ruff==0.17.6
 mypy==2.4.1
+# Not a direct requirement. home-assistant-bluetooth accepts any habluetooth >= 4.0,
+# and the test plugin patches habluetooth.util.recover_adapter, which 10.0 removed.
+# Pinned to the version Home Assistant itself pins in package_constraints.txt for the
+# release above (2026.10.4); change it together with pytest-homeassistant-custom-component.
+habluetooth==7.1.2

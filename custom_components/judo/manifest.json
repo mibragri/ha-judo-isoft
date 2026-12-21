@@ -1,6 +1,7 @@
 {
   "domain": "judo",
   "name": "JUDO Water Treatment",
+  "categories": ["water.water_treatment"],
   "codeowners": ["@mibragri"],
   "config_flow": true,
   "documentation": "https://github.com/mibragri/ha-judo-isoft",
