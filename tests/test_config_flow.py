@@ -1,6 +1,6 @@
 """Tests for the config flow."""
 
-from collections.abc import Generator
+from collections.abc import AsyncGenerator
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -30,12 +30,17 @@ USER_INPUT = {CONF_HOST: HOST, CONF_USERNAME: "admin", CONF_PASSWORD: "pw"}
 
 
 @pytest.fixture(autouse=True)
-def no_setup() -> Generator[AsyncMock]:
-    """Do not set up the entry the flow creates."""
+async def no_setup(hass: HomeAssistant) -> AsyncGenerator[AsyncMock]:
+    """Do not set up the entry the flow creates.
+
+    A flow that changed an entry leaves a scheduled reload behind; it runs before
+    the patch is removed, or the real setup would run into the teardown.
+    """
     with patch(
         "custom_components.judo.async_setup_entry", return_value=True
     ) as mock_setup:
         yield mock_setup
+        await hass.async_block_till_done()
 
 
 async def test_user_flow_creates_the_entry_with_one_validation(
