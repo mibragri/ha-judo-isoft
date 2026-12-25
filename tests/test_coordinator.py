@@ -251,6 +251,7 @@ async def test_settings_are_read_hourly(
     hass: HomeAssistant, judo: FakeJudo, freezer: FrozenDateTimeFactory
 ) -> None:
     """Target hardness, salt warning and service contact change rarely (J3-7)."""
+    judo.registers["FF00"] = "42"  # with a valve, so there is a leakage button
     entry = make_entry()
     await setup_entry(hass, entry)
     assert {"5100", "5700", "5800"} <= set(judo.reads)

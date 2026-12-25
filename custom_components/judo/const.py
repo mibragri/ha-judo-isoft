@@ -41,7 +41,7 @@ REG_TOTAL_WATER = "2800"
 REG_SOFT_WATER = "2900"
 
 REG_REGENERATION_START = "350000"
-REG_LEAKAGE_CLOSE = "3C00"  # close valve = leakage protection active
+REG_LEAKAGE_CLOSE = "3C00"  # close valve = leakage protection active (VALVE_TYPES)
 REG_LEAKAGE_OPEN = "3D00"  # open valve = leakage protection inactive
 REG_VACATION_MODE_ON = "4100"
 REG_VACATION_MODE_OFF = "4200"
@@ -52,7 +52,7 @@ REG_SERVICE_CONTACT = "5800"
 # a command depends on the device type, and on other units reading one of the
 # softener commands runs an action. On the ZEWA / PROM-i-SAFE and the i-fill,
 # 5100 closes the valve; on the ZEWA / PROM-i-SAFE, 5700 starts the vacation mode.
-# Names from OStrama/judo_rest_api, 0x69 and 0x6E from JUDO's command list
+# Names from OStrama/judo_rest_api, 0x49, 0x69 and 0x6E from JUDO's command lists
 # (https://judo.eu, "JUDO REST API"). Add a type here only if it is a softener.
 SOFTENER_TYPES = {
     0x32: "i-soft",
@@ -68,7 +68,7 @@ SOFTENER_TYPES = {
     0x46: "QuickSoft CD",
     0x47: "Softwell KP",
     0x48: "Softwell KS",
-    0x49: "OptiLine Z",
+    0x49: "i-soft K SAFE+",
     0x4A: "OptiLine E",
     0x4B: "i-soft Pro S",
     0x4C: "i-soft Pro L",
@@ -100,6 +100,17 @@ SOFTENER_TYPES = {
     0x6B: "Aqua Tenera D",
     0x6E: "i-soft Pro XL 70",
 }
+
+# Softeners with a shut-off valve: here REG_LEAKAGE_CLOSE stops the water. On an
+# i-soft or i-soft K it only sets the leakage alarm, the Softwell does not know
+# it. From JUDO's command lists, except 0x4E, 0x51 and 0x56, which are named SAFE.
+VALVE_TYPES = frozenset(
+    {
+        *(0x33, 0x42, 0x49, 0x4E, 0x51, 0x56, 0x57, 0x67),  # i-soft (K, C) SAFE(+)
+        *(0x4B, 0x4C, 0x58, 0x69, 0x6E),  # i-soft Pro
+    }
+)
+VALVE_MODELS = frozenset(SOFTENER_TYPES[code] for code in VALVE_TYPES)
 
 # Units that are no softener, or for which that is not known. Their names are
 # only used to say why the integration does not read them.

@@ -31,6 +31,7 @@ from .commissioning import days_in_service
 from .const import (
     CONF_CLOUD_PASSWORD,
     CONF_CLOUD_USER,
+    CONF_MODEL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MAX_REGENERATIONS_PER_S,
@@ -41,6 +42,8 @@ from .const import (
     REG_SERVICE_CONTACT,
     REG_SW_VERSION,
     SOFTENER_TYPES,
+    VALVE_MODELS,
+    VALVE_TYPES,
 )
 from .daily import Counter, Ledger, advance, step
 
@@ -203,6 +206,9 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         self.cloud = cloud
         self.commissioning_date = commissioning_date
         self.model = model
+        # Whether the unit can shut the water off. None: not known, as long as
+        # the unit has not answered and the stored name does not say so.
+        self.has_valve: bool | None = True if model in VALVE_MODELS else None
         self.device_number = device_number(config_entry)
         # Read once; retried every cycle until the register answered.
         self._software_version: str | None = None
@@ -345,9 +351,17 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
                 translation_key="unsupported_device",
                 translation_placeholders={"code": f"0x{code:02X}", "name": name},
             )
-        if self.model is None:
+        if self.model != name:
             self.model = name
             self._update_device(model=self.model, name=self._device_name)
+            # Known at the next start before the module answers.
+            self.hass.config_entries.async_update_entry(
+                self.config_entry, data={**self.config_entry.data, CONF_MODEL: name}
+            )
+        if self.has_valve is not (has_valve := code in VALVE_TYPES):
+            self.has_valve = has_valve
+            # The buttons follow at once, also when the rest of the cycle fails.
+            self.async_update_listeners()
 
     async def _load_static(self) -> None:
         """Read the device info that does not change, until each read answered."""

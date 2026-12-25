@@ -14,7 +14,7 @@ Home Assistant custom component for **JUDO water softeners** (i-soft, i-soft K, 
 |---|---|
 | **Consumption** | Total water (m³), Soft water (m³), Daily water consumption (L) |
 | **Plant** | Salt range (days), Days in service (with your own commissioning date) |
-| **Buttons** | Start regeneration, Activate leakage protection, Deactivate leakage protection |
+| **Buttons** | Start regeneration; on units with a shut-off valve (i-soft SAFE+, i-soft K SAFE+, i-soft Pro) also Activate leakage protection and Deactivate leakage protection |
 | **Switch** | Vacation mode |
 | **Diagnostic** | Connected, Target water hardness (°dH), Salt storage capacity (kg), Salt warning threshold (days), Service contact, Installation date, Operating time; device info (model, serial number, software version) |
 | **Cloud (optional)** | Live flow (L/h), Input water hardness (°dH), Regenerations, Battery backup (%), Days until maintenance, Status |
@@ -27,7 +27,7 @@ UI translations: **English** and **German**.
 
 - See the daily and long-term water consumption in the energy dashboard (the *Total water* sensor is a water meter with plausibility filtering).
 - Get a notification when the salt runs low, for example when *Salt range* drops below 7 days.
-- Close the water supply (*Activate leakage protection*) from an automation, for example when a leak sensor reports water.
+- Close the water supply (*Activate leakage protection*) from an automation, for example when a leak sensor reports water. This needs a unit with a shut-off valve: i-soft SAFE+, i-soft K SAFE+ or i-soft Pro. An i-soft or i-soft K without SAFE+ can only set an alarm, so it does not have this button.
 - Switch the unit to vacation mode with your presence or holiday calendar.
 
 ### Example automation
