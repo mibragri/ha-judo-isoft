@@ -50,7 +50,7 @@ Entity ids depend on your device's name; look them up under *Settings → Device
 ## How it works
 
 - A single **`DataUpdateCoordinator`** fetches the values **every 5 minutes**; entities read from a shared in-memory snapshot. The optional cloud values are fetched in the same cycle.
-- **Few requests per cycle**: every cycle reads the salt range and the two water counters. The settings (target hardness, salt warning threshold, service contact) change only when someone edits them on the unit; they are read at start and then once an hour. Model, software version and installation date are read until the module has answered them once. *Operating time* is read only while its sensor is enabled. An optional value (model, software version, salt warning threshold, operating time) whose register answers empty in three successful cycles in a row is taken as unsupported by your model and not read again until the integration is reloaded.
+- **Few requests per cycle**: every cycle reads the salt range and the two water counters. The settings (target hardness, salt warning threshold, service contact) change only when someone edits them on the unit; they are read at start and then once an hour. The device type is read before the settings each time. Software version and installation date are read until the module has answered them once. *Operating time* is read only while its sensor is enabled. An optional value (software version, salt warning threshold, operating time) whose register answers empty in three successful cycles in a row is taken as unsupported by your model and not read again until the integration is reloaded.
 - **API throttling**: the connectivity module silently drops back-to-back requests. The integration serializes calls and enforces an **11 s minimum gap** between them, also across the setup dialogs, so a usual cycle takes about half a minute and the first one up to two minutes. When Home Assistant starts, the entities appear at once and fill in while the first cycle runs.
 - **Start regeneration** asks myjudo.eu for the cloud values right after the press (if the cloud is configured), in the background, without reading the module again: no local value shows a started regeneration. *Status* shows *Regenerating* as soon as myjudo.eu reports it, at the latest in the next cycle.
 - **HTTP only**: firmware V2023+ permanently redirects HTTPS to the HTTP root.
@@ -174,7 +174,7 @@ If the module is brand new and not yet on your network:
 
 ## Supported models
 
-The integration should work with any device that uses the JUDO Connectivity Module:
+The integration is for JUDO water softeners with the Connectivity Module:
 
 - JUDO i-soft / i-soft K / i-soft TGA
 - JUDO i-soft Pro / i-soft Pro SAFE+ / i-soft K SAFE+
@@ -182,7 +182,9 @@ The integration should work with any device that uses the JUDO Connectivity Modu
 
 Currently tested with **i-soft K** (firmware V2023+).
 
-For other models, extend the device-type mapping in `const.py: DEVICE_TYPES` — pull requests welcome.
+**Not supported: other JUDO units**, such as the ZEWA i-SAFE and PROM-i-SAFE leakage protection, the i-fill or the i-dos eco. The same command means something else there: reading the target hardness of a softener (`5100`) closes the valve of a ZEWA i-SAFE. The integration therefore asks for the device type first and reads nothing else from a unit that is not a known softener. Versions up to 0.3.2 did not check this; do not use them with such a unit.
+
+If your softener is refused, please open an issue with the type code from the log. Known softeners are listed in `const.py: SOFTENER_TYPES`.
 
 ## Related projects
 

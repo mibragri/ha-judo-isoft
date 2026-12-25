@@ -35,12 +35,12 @@ from .const import (
     DOMAIN,
     MAX_REGENERATIONS_PER_S,
     MAX_WATER_L_PER_S,
-    REG_DEVICE_TYPE,
     REG_INSTALLATION_DATE,
     REG_OPERATING_HOURS,
     REG_SALT_WARNING_DAYS,
     REG_SERVICE_CONTACT,
     REG_SW_VERSION,
+    SOFTENER_TYPES,
 )
 from .daily import Counter, Ledger, advance, step
 
@@ -331,15 +331,26 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
             **changes,
         )
 
+    async def _check_device_type(self) -> None:
+        """Refuse a unit that is not a known softener, before any other command.
+
+        A command means something else on another device type (see
+        SOFTENER_TYPES): the type is read, not taken from the entry, because the
+        address may have passed to another unit. No answer ends the cycle.
+        """
+        code, name = await self.api.get_device_type()
+        if code not in SOFTENER_TYPES:
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="unsupported_device",
+                translation_placeholders={"code": f"0x{code:02X}", "name": name},
+            )
+        if self.model is None:
+            self.model = name
+            self._update_device(model=self.model, name=self._device_name)
+
     async def _load_static(self) -> None:
         """Read the device info that does not change, until each read answered."""
-        if self.model is None:
-            device_type = await self._optional(
-                REG_DEVICE_TYPE, self.api.get_device_type
-            )
-            if device_type is not None:
-                self.model = device_type[1]
-                self._update_device(model=self.model, name=self._device_name)
         if REG_SW_VERSION not in self._answered:
             version = await self._optional(
                 REG_SW_VERSION, self.api.get_software_version
@@ -352,14 +363,16 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
                 REG_INSTALLATION_DATE, self.api.get_installation_date
             )
 
+    def _settings_due(self) -> bool:
+        """Whether the settings are read in this cycle (see SETTINGS_INTERVAL_S)."""
+        return (
+            self._settings_read_at is None
+            or time.monotonic() - self._settings_read_at >= SETTINGS_INTERVAL_S
+        )
+
     async def _load_settings(self) -> None:
-        """Read the settings when they are due (see SETTINGS_INTERVAL_S)."""
+        """Read the settings; only after _check_device_type in the same cycle."""
         now = time.monotonic()
-        if (
-            self._settings_read_at is not None
-            and now - self._settings_read_at < SETTINGS_INTERVAL_S
-        ):
-            return
         self._target_hardness = await self.api.get_target_hardness()
         self._salt_warning_days = await self._optional(
             REG_SALT_WARNING_DAYS, self.api.get_salt_warning_days
@@ -388,8 +401,11 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
                 self.commissioning_date, dt_util.now().date()
             )
         try:
+            if settings_due := self._settings_due():
+                await self._check_device_type()
             await self._load_static()
-            await self._load_settings()
+            if settings_due:
+                await self._load_settings()
             salt = await self.api.get_salt()
             total_l = await self.api.get_total_water_l()
             soft_l = await self.api.get_soft_water_l()

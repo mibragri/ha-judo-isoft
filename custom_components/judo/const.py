@@ -48,10 +48,13 @@ REG_VACATION_MODE_OFF = "4200"
 REG_SALT_WARNING_DAYS = "5700"
 REG_SERVICE_CONTACT = "5800"
 
-# Known device types (FF00 value -> human-readable name).
-# Compiled from OStrama/judo_rest_api which has the most extensive mapping
-# verified across multiple devices.
-DEVICE_TYPES = {
+# Water softeners (FF00 value -> model name). Only these are read: the meaning of
+# a command depends on the device type, and on other units reading one of the
+# softener commands runs an action. On the ZEWA / PROM-i-SAFE and the i-fill,
+# 5100 closes the valve; on the ZEWA / PROM-i-SAFE, 5700 starts the vacation mode.
+# Names from OStrama/judo_rest_api, 0x69 and 0x6E from JUDO's command list
+# (https://judo.eu, "JUDO REST API"). Add a type here only if it is a softener.
+SOFTENER_TYPES = {
     0x32: "i-soft",
     0x33: "i-soft SAFE+",
     0x34: "Softwell P",
@@ -60,12 +63,8 @@ DEVICE_TYPES = {
     0x37: "i-soft TGA",
     0x38: "QuickSoft M",
     0x39: "QuickSoft P",
-    0x3C: "i-fill",
-    0x3D: "i-dos eco",
-    0x41: "i-dos eco",
     0x42: "i-soft K SAFE+",
     0x43: "i-soft K",
-    0x44: "ZEWA / PROM-i-SAFE",
     0x46: "QuickSoft CD",
     0x47: "Softwell KP",
     0x48: "Softwell KS",
@@ -89,10 +88,6 @@ DEVICE_TYPES = {
     0x5A: "Softwell K",
     0x5B: "QuickSoft M",
     0x5C: "QuickSoft P",
-    0x5D: "ScanSoft M",
-    0x5E: "ScanSoft P",
-    0x5F: "FineSky WHS C",
-    0x60: "FineSky WHS P",
     0x61: "QuickSoft CD",
     0x62: "Softwell KP",
     0x63: "Softwell S",
@@ -100,7 +95,24 @@ DEVICE_TYPES = {
     0x65: "OptiLine Z",
     0x66: "OptiLine E",
     0x67: "i-soft K SAFE+",
-    0x68: "ZEWA / PROM-i-SAFE",
+    0x69: "i-soft Pro XL 140",
     0x6A: "Aqua Tenera E",
     0x6B: "Aqua Tenera D",
+    0x6E: "i-soft Pro XL 70",
 }
+
+# Units that are no softener, or for which that is not known. Their names are
+# only used to say why the integration does not read them.
+OTHER_TYPES = {
+    0x3C: "i-fill",
+    0x3D: "i-dos eco",
+    0x41: "i-dos eco",
+    0x44: "ZEWA / PROM-i-SAFE",
+    0x5D: "ScanSoft M",
+    0x5E: "ScanSoft P",
+    0x5F: "FineSky WHS C",
+    0x60: "FineSky WHS P",
+    0x68: "ZEWA / PROM-i-SAFE",
+}
+
+DEVICE_TYPES = SOFTENER_TYPES | OTHER_TYPES

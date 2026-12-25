@@ -9,7 +9,7 @@ import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMocker
 
-from custom_components.judo.const import DOMAIN
+from custom_components.judo.const import CONF_MODEL, DOMAIN, SOFTENER_TYPES
 from custom_components.judo.coordinator import async_get_api
 from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN, SERVICE_PRESS
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
@@ -264,6 +264,7 @@ async def test_settings_are_read_hourly(
     before = len(judo.reads)
     await next_cycle(hass, freezer)  # an hour after the first read
     assert _cycle_reads(judo, before) == [
+        "FF00",
         "5100",
         "5700",
         "5800",
@@ -388,3 +389,72 @@ async def test_removal_clears_the_cloud_repair_issue(
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
     await hass.config_entries.async_remove(entry.entry_id)
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+
+
+@pytest.mark.parametrize("code", ["44", "68", "3C", "41", "5F", "99"])
+@pytest.mark.parametrize("known", [None, "i-soft K"])
+async def test_no_softener_command_reaches_another_device(
+    hass: HomeAssistant,
+    judo: FakeJudo,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+    code: str,
+    known: str | None,
+) -> None:
+    """Reading 5100 closes the valve of a ZEWA; it is asked for its type only.
+
+    Also when the entry still names a softener: the address may have passed to
+    another unit.
+    """
+    judo.registers["FF00"] = code
+    entry = make_entry(minor_version=2, data={CONF_MODEL: known} if known else None)
+    await setup_entry(hass, entry)
+    await next_cycle(hass, freezer)
+    assert set(judo.reads) == {"FF00"}
+    assert judo.writes == []
+    assert not entry.runtime_data.last_update_success
+    assert f"0x{code}" in caplog.text
+
+
+@pytest.mark.parametrize("answer", ["", "zz"])
+async def test_nothing_is_read_before_the_type_is_known(
+    hass: HomeAssistant, judo: FakeJudo, freezer: FrozenDateTimeFactory, answer: str
+) -> None:
+    """Without a type no softener command is sent; the values follow its answer."""
+    judo.registers["FF00"] = answer
+    entry = make_entry(minor_version=2)
+    await setup_entry(hass, entry)
+    for _ in range(4):
+        await next_cycle(hass, freezer)
+    assert set(judo.reads) == {"FF00"}
+    assert not entry.runtime_data.last_update_success
+    judo.registers["FF00"] = "43"
+    await next_cycle(hass, freezer)
+    assert entry.runtime_data.last_update_success
+    assert entry.runtime_data.model == "i-soft K"
+
+
+async def test_type_is_checked_before_every_settings_read(
+    hass: HomeAssistant, judo: FakeJudo, freezer: FrozenDateTimeFactory
+) -> None:
+    """A ZEWA that takes over the address is not sent the hourly 5100."""
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    assert judo.reads.count("5100") == 1
+    judo.registers["FF00"] = "44"
+    await _hours(hass, freezer, 2)
+    assert judo.reads.count("5100") == 1
+    assert not entry.runtime_data.last_update_success
+
+
+@pytest.mark.parametrize("code", sorted(SOFTENER_TYPES))
+async def test_every_softener_is_read(
+    hass: HomeAssistant, judo: FakeJudo, code: int
+) -> None:
+    """The softeners keep working, with their model name on the device."""
+    judo.registers["FF00"] = f"{code:02X}"
+    entry = make_entry(minor_version=2)
+    await setup_entry(hass, entry)
+    assert entry.runtime_data.last_update_success
+    assert entry.runtime_data.model == SOFTENER_TYPES[code]
+    assert state(hass, entry, "sensor", "target_hardness").state == "15"

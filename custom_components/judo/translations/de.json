@@ -57,7 +57,8 @@
       "invalid_auth": "Anmeldung fehlgeschlagen",
       "cloud_cannot_connect": "myjudo.eu nicht erreichbar",
       "cloud_invalid_auth": "myjudo.eu hat die Anmeldedaten abgelehnt",
-      "cloud_password_required": "Bitte das myjudo.eu-Passwort zu diesem Konto eingeben"
+      "cloud_password_required": "Bitte das myjudo.eu-Passwort zu diesem Konto eingeben",
+      "unsupported_device": "Dieses JUDO-Gerät ist nicht als Enthärter bekannt. Es wurde nicht eingerichtet, weil die Befehle für Enthärter bei anderen Geräten das Ventil schließen können."
     },
     "abort": {
       "already_configured": "Dieses Gerät ist bereits konfiguriert.",
@@ -170,6 +171,9 @@
     },
     "update_failed": {
       "message": "Lesen vom Connectivity-Modul fehlgeschlagen: {error}"
+    },
+    "unsupported_device": {
+      "message": "Das Gerät an dieser Adresse meldet den Typ {code} ({name}), der nicht als Enthärter bekannt ist. Es wird nicht abgefragt, weil die Befehle für Enthärter bei anderen Geräten das Ventil schließen können."
     }
   },
   "issues": {

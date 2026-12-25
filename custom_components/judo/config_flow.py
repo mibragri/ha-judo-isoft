@@ -35,6 +35,7 @@ from .const import (
     DEFAULT_PASSWORD,
     DEFAULT_USERNAME,
     DOMAIN,
+    SOFTENER_TYPES,
 )
 from .coordinator import async_get_api, async_get_cloud
 
@@ -125,7 +126,9 @@ async def _validate(
         return "cloud_password_required", None, None
     api = async_get_api(hass, data)
     try:
-        _, name = await api.get_device_type()
+        code, name = await api.get_device_type()
+        if code not in SOFTENER_TYPES:
+            return "unsupported_device", None, None
         device_number = await api.get_device_number()
     except JudoApiAuthError:
         return "invalid_auth", None, None

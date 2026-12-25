@@ -328,3 +328,32 @@ async def test_reauth_does_not_need_the_cloud(
     assert result["reason"] == "reauth_successful"
     assert entry.data[CONF_PASSWORD] == "new"
     assert cloud.urls == []
+
+
+@pytest.mark.parametrize("code", ["44", "68", "3C", "41", "5F", "99"])
+async def test_user_flow_refuses_other_devices(
+    hass: HomeAssistant, judo: FakeJudo, code: str
+) -> None:
+    """A unit that is no known softener is asked for its type only."""
+    judo.registers["FF00"] = code
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}, data=USER_INPUT
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "unsupported_device"}
+    assert judo.reads == ["FF00"]
+
+
+async def test_reconfigure_refuses_other_devices(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """The new address belongs to a unit that is no softener."""
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    judo.registers["FF00"] = "44"
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {**USER_INPUT, CONF_PASSWORD: "new"}
+    )
+    assert result["errors"] == {"base": "unsupported_device"}
+    assert judo.reads == ["FF00"]
