@@ -4,4 +4,4 @@
 pytest-homeassistant==2026.12.4
 pytest-cov==7.1.0
 ruff==0.17.6
-mypy==2.4.1
+mypy==2.5.0
