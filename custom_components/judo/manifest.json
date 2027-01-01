@@ -4,6 +4,7 @@
   "categories": ["water.water_treatment"],
   "codeowners": ["@mibragri"],
   "config_flow": true,
+  "dhcp": [{ "hostname": "connectivity-*" }],
   "documentation": "https://github.com/mibragri/ha-judo-isoft",
   "integration_type": "device",
   "iot_class": "local_polling",

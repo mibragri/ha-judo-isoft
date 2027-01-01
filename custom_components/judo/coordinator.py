@@ -1,122 +1,182 @@
-"""DataUpdateCoordinator for the JUDO integration."""
+"""Reading the unit: what is asked, how often, and what a failure means."""
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 import logging
+import math
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
-from homeassistant.helpers import device_registry as dr, issue_registry as ir
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import (
+    device_registry as dr,
+    issue_registry as ir,
+    update_coordinator,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
+from homeassistant.util.hass_dict import HassKey
 
+from . import registers as reg
 from .api import (
+    ATTEMPTS,
     JudoApi,
     JudoApiAuthError,
     JudoApiConnectionError,
-    JudoApiEmptyError,
     JudoApiError,
+    JudoApiRefusedError,
+    JudoApiUnsupportedError,
     Throttle,
+    module_url,
 )
-from .cloud import JudoCloud, JudoCloudAuthError, JudoCloudError
-from .commissioning import days_in_service
+from .cloud import JudoCloud
 from .const import (
     CONF_CLOUD_PASSWORD,
     CONF_CLOUD_USER,
     CONF_MODEL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
-    MAX_REGENERATIONS_PER_S,
     MAX_WATER_L_PER_S,
-    REG_INSTALLATION_DATE,
-    REG_OPERATING_HOURS,
-    REG_SALT_WARNING_DAYS,
-    REG_SERVICE_CONTACT,
-    REG_SW_VERSION,
-    SOFTENER_TYPES,
-    VALVE_MODELS,
-    VALVE_TYPES,
 )
-from .daily import Counter, Ledger, advance, step
+from .counters import Counters
+from .models import SOFTENERS, SOFTWELL, Family, Model, by_name, type_text
+
+if TYPE_CHECKING:
+    from .cloud_coordinator import JudoCloudCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
 MANUFACTURER = "JUDO Wasseraufbereitung"
-# Model 0.2.x stored for every device, because it never knew the real one.
-LEGACY_MODEL = "Connectivity module"
-# Register widths in bytes: their all-ones value is what a failed read returns.
-WATER_WIDTH = 4
-REGENERATIONS_WIDTH = 2
-# The counters are written at most this often (and on unload and stop); an
-# older time of the last read only widens the plausibility window.
-LEDGER_SAVE_DELAY_S = 900
-# Settings (target hardness, salt warning, service contact) change only when
-# someone edits them on the unit (no write of this integration touches them):
-# read on the first cycle and then at most this often.
-SETTINGS_INTERVAL_S = 3600
-# A register the cycle can do without that answers empty this many times in a
-# row is taken as unsupported by the model and not read again until reload.
-UNSUPPORTED_AFTER = 3
-DATA_THROTTLES = f"{DOMAIN}_throttles"
-
-type JudoConfigEntry = ConfigEntry[JudoCoordinator]
+HOUR = 3600.0
+DAY = 24 * HOUR
+# How long a value is shown after the last successful read.
+KEEP_S = HOUR
+WATER_WIDTH = 4  # bytes of the two water counters
+# A register that never had a value is left out for an hour after this many failed
+# reads in a row, and for a day when the unit says that it does not know it.
+FAILED_READS = 3
+# After this many requests in a row without an answer, or with a rejection, the
+# module is asked who it is; without an answer to that it is left alone in this
+# cycle, because every request could take the full timeout.
+REQUESTS_IN_VAIN = 2
+# Everything else depends on type and number: one failed read must not matter.
+CHECK_ATTEMPTS = 2
+# Ask the user for the password after this many cycles in a row that the module
+# rejected; a single rejection happens while the module restarts.
+REJECTED_CYCLES = 2
+# Logged as information, not as an error; only since Home Assistant 2026.12.
+UNREACHABLE: type[UpdateFailed] = getattr(
+    update_coordinator, "UpdateFailedUnreachable", UpdateFailed
+)
+DATA_THROTTLES: HassKey[dict[str, Throttle]] = HassKey(f"{DOMAIN}_throttles")
 
 
 @dataclass(slots=True)
+class JudoRuntimeData:
+    """What belongs to a loaded config entry."""
+
+    unit: "JudoCoordinator"
+    cloud: "JudoCloudCoordinator | None"
+    counters: Counters
+
+
+type JudoConfigEntry = ConfigEntry[JudoRuntimeData]
+
+
+@dataclass(frozen=True, slots=True)
+class Reading:
+    """A register of the cycle."""
+
+    register: reg.Register[Any]
+    # A value is read again when it is this old.
+    interval: float = 0
+    # Read only while this sensor is enabled: nobody else sees the value.
+    sensor: str | None = None
+
+
+# In the order in which they are asked. Settings change only when someone edits
+# them on the unit: no action of this integration touches them.
+READINGS = {
+    "salt": Reading(reg.SALT),
+    "total": Reading(reg.TOTAL_WATER),
+    "soft": Reading(reg.SOFT_WATER),
+    "software_version": Reading(reg.SOFTWARE_VERSION, HOUR),
+    "target_hardness": Reading(reg.TARGET_HARDNESS, HOUR),
+    "hardness_unit": Reading(reg.HARDNESS_UNIT, HOUR),
+    "salt_warning_days": Reading(reg.SALT_WARNING_DAYS, HOUR),
+    "service_contact": Reading(reg.SERVICE_CONTACT, HOUR, "service_contact"),
+    "operating_minutes": Reading(reg.OPERATING_MINUTES, sensor="operating_time"),
+    "installation_date": Reading(
+        reg.INSTALLATION_DATE, math.inf, sensor="installation_date"
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class JudoData:
-    """Container for one coordinator update cycle."""
+    """The values of the unit; None: not known, or not for an hour."""
 
-    software_version: str | None = None
-    installation_date: datetime | None = None
-    target_hardness: int | None = None
-    salt_storage_mass_kg: float | None = None
-    salt_range_days: int | None = None
-    salt_warning_days: int | None = None
-    service_contact: str | None = None
-    total_water_m3: float | None = None
-    soft_water_m3: float | None = None
-    daily_total_l: int | None = None
-    daily_reset: datetime | None = None
-    operating_minutes: int | None = None
-    days_in_service: int | None = None
-
-    # Cloud-derived (only populated when myjudo.eu credentials are configured).
-    cloud_available: bool = False
-    live_flow_l_per_h: int | None = None
-    input_hardness_dh: int | None = None
-    regeneration_count: int | None = None
-    battery_backup_percent: int | None = None
-    days_until_maintenance: int | None = None
-    status: str | None = None
-    # Raw values behind the status, for diagnostics only.
-    cloud_raw: dict[str, Any] = field(default_factory=dict)
+    target_hardness: int | None
+    salt_mass_kg: float | None
+    salt_range_days: int | None
+    salt_warning_days: int | None
+    service_contact: str | None
+    total_water_m3: float | None
+    soft_water_m3: float | None
+    daily_water_l: int | None
+    daily_reset: datetime | None
+    operating_days: float | None
+    installation_date: date | None
 
 
-def async_get_api(hass: HomeAssistant, data: Mapping[str, Any]) -> JudoApi:
+def async_get_api(
+    hass: HomeAssistant,
+    data: Mapping[str, Any],
+    current: Mapping[str, Any] | None = None,
+) -> JudoApi:
     """An API client for the module in data.
 
     Coordinator and config flows may talk to the same module at the same
     time (reconfigure, reauth, reload); they share one throttle per host so
-    the module's rate limit holds for all of them.
+    the module's rate limit holds for all of them. current is the entry that
+    may get the address in data: its module may already answer there, or have a
+    name as well as a number (see async_move_throttle).
     """
-    host: str = data[CONF_HOST]
-    throttles: dict[str, Throttle] = hass.data.setdefault(DATA_THROTTLES, {})
-    throttle = throttles.setdefault(host.lower(), Throttle())
+    throttles = hass.data.setdefault(DATA_THROTTLES, {})
+    url = module_url(data[CONF_HOST])
+    throttle = throttles.get(_host(data))
+    if throttle is None and current is not None:
+        throttle = throttles.get(_host(current))
+    if throttle is None:
+        throttle = throttles[_host(data)] = Throttle()
     return JudoApi(
-        host=host,
+        address=data[CONF_HOST],
         username=data[CONF_USERNAME],
         password=data[CONF_PASSWORD],
-        session=async_get_clientsession(hass),
+        # The certificate of the module is self-signed.
+        session=async_get_clientsession(hass, verify_ssl=url.scheme != "https"),
         throttle=throttle,
     )
+
+
+def async_move_throttle(
+    hass: HomeAssistant, old: Mapping[str, Any], new: Mapping[str, Any]
+) -> None:
+    """The unit of an entry answers at another address: its throttle goes along."""
+    throttles = hass.data.setdefault(DATA_THROTTLES, {})
+    if (throttle := throttles.get(_host(old))) is not None:
+        throttles.setdefault(_host(new), throttle)
+
+
+def _host(data: Mapping[str, Any]) -> str:
+    return module_url(data[CONF_HOST]).host or ""
 
 
 def async_get_cloud(hass: HomeAssistant, data: Mapping[str, Any]) -> JudoCloud | None:
@@ -130,6 +190,16 @@ def async_get_cloud(hass: HomeAssistant, data: Mapping[str, Any]) -> JudoCloud |
     )
 
 
+def known_model(hass: HomeAssistant, entry: ConfigEntry) -> Model | None:
+    """The model from the entry or the device registry; None until it is read."""
+    if (model := by_name(entry.data.get(CONF_MODEL))) is not None:
+        return model
+    device = entry_device(
+        dr.async_get(hass), (DOMAIN, device_number(entry)), entry.entry_id
+    )
+    return by_name(device.model) if device else None
+
+
 def device_number(entry: ConfigEntry) -> str:
     """The device number the entry was created for (its unique id).
 
@@ -140,6 +210,23 @@ def device_number(entry: ConfigEntry) -> str:
     if entry.unique_id is None:
         return entry.entry_id
     return entry.unique_id.removeprefix("judo-")
+
+
+def unit_number(entry: ConfigEntry) -> int | None:
+    """The device number to expect from the module; None if it is not known.
+
+    Earlier versions set up a unit that told no number of its own.
+    """
+    try:
+        number = int(device_number(entry))
+    except ValueError:
+        return None
+    return number if 0 < number < 0xFFFFFFFF else None
+
+
+def unit_issue_id(entry_id: str) -> str:
+    """The repair issue raised when another unit answers at the address."""
+    return f"wrong_unit_{entry_id}"
 
 
 def entry_device(
@@ -167,18 +254,13 @@ def device_is_shared(device: dr.DeviceEntry, entry_id: str) -> bool:
     return device.config_entries != {entry_id}
 
 
-def cloud_issue_id(entry_id: str) -> str:
-    """The repair issue raised when myjudo.eu rejects the entry's credentials."""
-    return f"cloud_auth_failed_{entry_id}"
-
-
-def day_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
-    """Storage for the counters and today's count, so a restart keeps them."""
-    return Store(hass, 1, f"{DOMAIN}.{entry_id}.daily_baseline")
-
-
 class JudoCoordinator(DataUpdateCoordinator[JudoData]):
-    """Centrally fetches all values with controlled throttling."""
+    """Reads the unit.
+
+    One request takes about eleven seconds, so a cycle takes its time. Each
+    register counts on its own: one that fails keeps its last value for an hour
+    and is asked again in the next cycle.
+    """
 
     config_entry: JudoConfigEntry
 
@@ -187,409 +269,425 @@ class JudoCoordinator(DataUpdateCoordinator[JudoData]):
         hass: HomeAssistant,
         config_entry: JudoConfigEntry,
         api: JudoApi,
-        *,
-        model: str | None,
-        cloud: JudoCloud | None = None,
-        commissioning_date: date | None = None,
+        counters: Counters,
+        model: Model | None,
     ) -> None:
-        """Initialize the coordinator."""
+        """Initialize the coordinator; model is what is known before the first read."""
         super().__init__(
             hass,
             _LOGGER,
             # With the entry, refreshes run as the entry's background tasks
             # and are cancelled on unload instead of holding the throttle.
             config_entry=config_entry,
-            name=DOMAIN,
+            name=f"{DOMAIN} module",
             update_interval=timedelta(seconds=DEFAULT_SCAN_INTERVAL),
         )
         self.api = api
-        self.cloud = cloud
-        self.commissioning_date = commissioning_date
+        self.counters = counters
         self.model = model
-        # Whether the unit can shut the water off. None: not known, as long as
-        # the unit has not answered and the stored name does not say so.
-        self.has_valve: bool | None = True if model in VALVE_MODELS else None
-        self.device_number = device_number(config_entry)
-        # Read once; retried every cycle until the register answered.
-        self._software_version: str | None = None
-        self._installation_date: datetime | None = None
-        # Registers that answered (with a value, or with none where that is
-        # allowed), and empty answers in a row (see _optional).
-        self._answered: set[str] = set()
-        self._empty: dict[str, int] = {}
-        self._empty_this_cycle: set[str] = set()
-        self._target_hardness: int | None = None
-        self._salt_warning_days: int | None = None
-        self._service_contact: str | None = None
-        # When the settings were read (monotonic seconds); None: not yet.
-        self._settings_read_at: float | None = None
-        self._store = day_store(hass, config_entry.entry_id)
-        self._ledger: Ledger | None = None
-        self._save_scheduled = False
-        self._closed = False
-        # Counter values the sensors had before the restart (see seed_counter).
-        self._seeds: dict[str, Counter] = {}
-        self._cloud_rejected = False
+        # False as long as the model is only the stored name.
+        self.model_confirmed = False
+        self.type_code: int | None = None
+        self.number = unit_number(config_entry)
+        # Whether the unit of this entry answers at the address, as far as is
+        # known: False at the start, after a failed cycle and after a jump of a
+        # counter. Then type and number are asked before anything else.
+        self._sure = False
+        self._checked_at = 0.0  # monotonic
+        self._checking = asyncio.Lock()
+        # Another unit answered last time.
+        self._refused = False
+        # Name of the reading: the last value and when it was read (monotonic).
+        self._values: dict[str, tuple[Any, float]] = {}
+        # Registers without a value: failed reads in a row, and until when they
+        # are left out (monotonic).
+        self._failed: dict[str, int] = {}
+        self._left_out: dict[str, float] = {}
+        self._rejected = 0
+
+    # --- the device ---
+
+    @property
+    def software_version(self) -> str | None:
+        """The software version of the control unit, once it was read."""
+        value: str | None = self._values.get("software_version", (None, 0))[0]
+        return value
+
+    @property
+    def serial_number(self) -> str | None:
+        """The number printed on the unit."""
+        if self.number is None:
+            return None
+        family = self.model.family if self.model else SOFTWELL
+        return str(family.serial_number(self.number))
+
+    def _device_fields(self) -> dict[str, Any]:
+        fields = {
+            "identifiers": {(DOMAIN, device_number(self.config_entry))},
+            "manufacturer": MANUFACTURER,
+            "model": self.model.name if self.model else None,
+            "name": f"JUDO {self.model.name}" if self.model else "JUDO",
+            "serial_number": self.serial_number,
+        }
+        if self.software_version is not None:
+            # None would remove the version the device registry has.
+            fields["sw_version"] = self.software_version
+        return fields
 
     @property
     def device_info(self) -> DeviceInfo:
         """Device identification used by all entities."""
-        return DeviceInfo(
-            identifiers={(DOMAIN, self.device_number)},
-            manufacturer=MANUFACTURER,
-            model=self.model,
-            name=self._device_name,
-            # Entries without a unique id are identified by their entry id,
-            # which is no serial number.
-            serial_number=None
-            if self.config_entry.unique_id is None
-            else self.device_number,
-            sw_version=self._software_version,
+        return DeviceInfo(**self._device_fields())
+
+    def _update_device(self) -> None:
+        """Store newly read device info; the entities registered the device."""
+        dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self.config_entry.entry_id, **self._device_fields()
         )
 
     @property
-    def _device_name(self) -> str:
-        return f"JUDO {self.model}" if self.model else "JUDO"
+    def without_value(self) -> list[str]:
+        """Names of the readings the unit has never answered, for diagnostics."""
+        return sorted(self._left_out.keys() | self._failed.keys())
 
-    def seed_counter(self, key: str, value: int, at: float) -> None:
-        """A counter sensor's state before the restart.
+    # --- is it still this unit ---
 
-        Used when the stored counters have no value for it (a lost storage
-        file), so its first reading is checked against the last published
-        value. 0.2.x sensors kept no restore data; after that upgrade only the
-        total counter is guarded, by the stored day count (Ledger.from_stored).
+    async def _check_unit(
+        self, *, attempts: int, urgent: bool = False, hourly: bool = True
+    ) -> bool:
+        """Ask who answers, if that is in doubt or an hour old; whether it was asked.
+
+        A command means something else on another device type (see models.py),
+        and the address may have passed to another unit, which is refused.
         """
-        self._seeds[key] = Counter(value, at)
-
-    async def _load_ledger(self) -> Ledger:
-        """Counters and today's count as stored before the last restart."""
-        if self._ledger is None:
-            try:
-                stored = await self._store.async_load()
-            except Exception:  # an unreadable file must not take every sensor down
-                _LOGGER.warning(
-                    "stored counters could not be loaded, starting over", exc_info=True
+        if self._sure and not hourly:
+            # Nor wait for the hourly check that may be running.
+            return False
+        async with self._checking:
+            now = time.monotonic()
+            if self._sure and not (hourly and now - self._checked_at >= HOUR):
+                return False
+            code = await _ask(lambda: self.api.get_type(urgent=urgent), attempts)
+            if (model := SOFTENERS.get(code)) is None:
+                self._refuse(
+                    "unsupported_device",
+                    type=type_text(code),
                 )
-                stored = None
-            ledger = Ledger.from_stored(stored, "total")
-            self._ledger = Ledger(ledger.day, self._seeds | ledger.counters)
-        return self._ledger
+            if self.number is not None:
+                number = await _ask(
+                    lambda: self.api.get_number(urgent=urgent), attempts
+                )
+                if number != self.number:
+                    self._refuse("wrong_device", host=self.config_entry.data[CONF_HOST])
+            self._checked_at = now
+            self._accept(code, model)
+            return True
 
-    def _save_ledger(self, ledger: Ledger) -> None:
-        """Schedule a write; the ledger changes every cycle (time of the read).
-
-        Nothing is written once the entry is unloaded: a refresh that outlives
-        it (an action's) would overwrite the newer counters of a reload, or
-        bring back the file of a removed entry.
-        """
-        if self._closed:
-            return
-        self._ledger = ledger
-        if not self._save_scheduled:
-            self._save_scheduled = True
-            self._store.async_delay_save(self._ledger_data, LEDGER_SAVE_DELAY_S)
-
-    def _ledger_data(self) -> dict[str, Any]:
-        """The data a (delayed) write stores: always the latest ledger."""
-        self._save_scheduled = False
-        assert self._ledger is not None  # set before any write is scheduled
-        return self._ledger.as_stored()
-
-    async def async_flush(self) -> None:
-        """Write the latest counters now, and nothing after that (unload)."""
-        self._closed = True
-        if self._ledger is not None:
-            await self._store.async_save(self._ledger_data())
-
-    async def _optional[T](
-        self, register: str, read: Callable[[], Awaitable[T]]
-    ) -> T | None:
-        """Read a value the cycle can do without; None when there is none.
-
-        A register that answered empty UNSUPPORTED_AFTER times in a row, in
-        cycles that otherwise succeeded, is not read again: in a failing cycle
-        the module may answer everything empty (rate limit). Auth and
-        connection errors still end the cycle: the module did not answer at
-        all, and every remaining read would time out as well.
-        """
-        if self._empty.get(register, 0) >= UNSUPPORTED_AFTER:
-            return None
-        try:
-            value = await read()
-        except (JudoApiAuthError, JudoApiConnectionError):
-            raise
-        except JudoApiEmptyError:
-            self._empty_this_cycle.add(register)
-            _LOGGER.debug("register %s answered empty", register)
-            return None
-        except JudoApiError as err:
-            _LOGGER.debug("no value from register %s: %s", register, err)
-            return None
-        self._empty.pop(register, None)
-        self._answered.add(register)
-        return value
-
-    def _update_device(self, **changes: Any) -> None:
-        """Store newly read device info; the entities registered the device."""
-        dr.async_get(self.hass).async_get_or_create(
-            config_entry_id=self.config_entry.entry_id,
-            identifiers={(DOMAIN, self.device_number)},
-            **changes,
+    def _refuse(self, reason: str, **placeholders: str) -> NoReturn:
+        """Nothing more is sent to the module until the right unit answers."""
+        self._refused = True
+        self._sure = False
+        # Something of it may have been read before it was noticed.
+        self._values.clear()
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            unit_issue_id(self.config_entry.entry_id),
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key=reason,
+            translation_placeholders={
+                "title": self.config_entry.title,
+                **placeholders,
+            },
+        )
+        raise UpdateFailed(
+            translation_domain=DOMAIN,
+            translation_key=reason,
+            translation_placeholders=placeholders,
         )
 
-    async def _check_device_type(self) -> None:
-        """Refuse a unit that is not a known softener, before any other command.
-
-        A command means something else on another device type (see
-        SOFTENER_TYPES): the type is read, not taken from the entry, because the
-        address may have passed to another unit. No answer ends the cycle.
-        """
-        code, name = await self.api.get_device_type()
-        if code not in SOFTENER_TYPES:
-            raise UpdateFailed(
-                translation_domain=DOMAIN,
-                translation_key="unsupported_device",
-                translation_placeholders={"code": f"0x{code:02X}", "name": name},
-            )
-        if self.model != name:
-            self.model = name
-            self._update_device(model=self.model, name=self._device_name)
+    def _accept(self, code: int, model: Model) -> None:
+        """The unit told its type: entities and the stored name follow it."""
+        self._refused = False
+        self._sure = True
+        ir.async_delete_issue(
+            self.hass, DOMAIN, unit_issue_id(self.config_entry.entry_id)
+        )
+        self.type_code = code
+        changed = self.model != model
+        if not changed and self.model_confirmed:
+            return
+        self.model = model
+        self.model_confirmed = True
+        if changed:
+            # What was read of another family may mean something else.
+            self._values.clear()
+            self._left_out.clear()
+            self._update_device()
+        if self.config_entry.data.get(CONF_MODEL) != model.name:
             # Known at the next start before the module answers.
             self.hass.config_entries.async_update_entry(
-                self.config_entry, data={**self.config_entry.data, CONF_MODEL: name}
+                self.config_entry,
+                data={**self.config_entry.data, CONF_MODEL: model.name},
             )
-        if self.has_valve is not (has_valve := code in VALVE_TYPES):
-            self.has_valve = has_valve
-            # The buttons follow at once, also when the rest of the cycle fails.
-            self.async_update_listeners()
+        # The entities follow at once, also when the rest of the cycle fails.
+        self.async_update_listeners()
 
-    async def _load_static(self) -> None:
-        """Read the device info that does not change, until each read answered."""
-        if REG_SW_VERSION not in self._answered:
-            version = await self._optional(
-                REG_SW_VERSION, self.api.get_software_version
-            )
-            if version is not None:
-                self._software_version = version
-                self._update_device(sw_version=version)
-        if REG_INSTALLATION_DATE not in self._answered:
-            self._installation_date = await self._optional(
-                REG_INSTALLATION_DATE, self.api.get_installation_date
-            )
-
-    def _settings_due(self) -> bool:
-        """Whether the settings are read in this cycle (see SETTINGS_INTERVAL_S)."""
-        return (
-            self._settings_read_at is None
-            or time.monotonic() - self._settings_read_at >= SETTINGS_INTERVAL_S
-        )
-
-    async def _load_settings(self) -> None:
-        """Read the settings; only after _check_device_type in the same cycle."""
-        now = time.monotonic()
-        self._target_hardness = await self.api.get_target_hardness()
-        self._salt_warning_days = await self._optional(
-            REG_SALT_WARNING_DAYS, self.api.get_salt_warning_days
-        )
-        self._service_contact = await self._optional(
-            REG_SERVICE_CONTACT, self.api.get_service_contact
-        )
-        self._settings_read_at = now
-
-    async def async_write(self, action: Awaitable[None]) -> None:
-        """Run a write on the module; a failure is reported to the user."""
-        try:
-            await action
-        except JudoApiError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="write_failed",
-                translation_placeholders={"error": str(err)},
-            ) from err
+    # --- the cycle ---
 
     async def _async_update_data(self) -> JudoData:
-        data = JudoData()
-        self._empty_this_cycle.clear()
-        if self.commissioning_date is not None:
-            data.days_in_service = days_in_service(
-                self.commissioning_date, dt_util.now().date()
-            )
         try:
-            if settings_due := self._settings_due():
-                await self._check_device_type()
-            await self._load_static()
-            if settings_due:
-                await self._load_settings()
-            salt = await self.api.get_salt()
-            total_l = await self.api.get_total_water_l()
-            soft_l = await self.api.get_soft_water_l()
-            operating = (
-                await self._optional(REG_OPERATING_HOURS, self.api.get_operating_time)
-                # Nobody sees the value while its sensor is disabled.
-                if "operating_time" in self.async_contexts()
-                else None
-            )
+            asked = await self._check_unit_or_go_on()
+            assert self.model is not None  # known once the unit was checked
+            family = self.model.family
+            new = await self._read(family, answered=asked)
         except JudoApiAuthError as err:
-            # Starts the reauthentication flow.
-            raise ConfigEntryAuthFailed(
+            self._sure = False
+            self._rejected += 1
+            if self._rejected >= REJECTED_CYCLES:
+                self.config_entry.async_start_reauth(self.hass)
+            raise UpdateFailed(
                 translation_domain=DOMAIN, translation_key="invalid_auth"
             ) from err
         except JudoApiError as err:
-            raise UpdateFailed(
+            # Another unit may answer next time.
+            self._sure = False
+            self._rejected = 0
+            away = isinstance(err, JudoApiConnectionError)
+            raise (UNREACHABLE if away else UpdateFailed)(
                 translation_domain=DOMAIN,
                 translation_key="update_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
-        for register in self._empty_this_cycle:
-            self._empty[register] = self._empty.get(register, 0) + 1
+        self._rejected = 0
+        self._end_reauth()
+        self._count(new, family)
+        return self._data(family)
 
-        data.software_version = self._software_version
-        data.installation_date = self._installation_date
-        data.target_hardness = self._target_hardness
-        data.salt_warning_days = self._salt_warning_days
-        data.service_contact = self._service_contact
-        data.salt_storage_mass_kg = salt["storage_mass_g"] / 1000
-        data.salt_range_days = salt["range_days"]
-        if operating is not None:
-            data.operating_minutes = (
-                operating["days"] * 1440
-                + operating["hours"] * 60
-                + operating["minutes"]
-            )
+    async def _check_unit_or_go_on(self) -> bool:
+        """Check the unit; whether it answered.
 
-        # Only plausible counter values are published (see daily.py).
-        ledger = await self._load_ledger()
-        now = dt_util.now()
-        at = now.timestamp()
-        counters = dict(ledger.counters)
-        total, jumped = step(
-            counters.get("total"), total_l, at, MAX_WATER_L_PER_S, WATER_WIDTH
-        )
-        soft, _ = step(counters.get("soft"), soft_l, at, MAX_WATER_L_PER_S, WATER_WIDTH)
-        counters["total"], counters["soft"] = total, soft
-        meter = ledger.day
-        if total.value is not None:
-            meter = advance(
-                meter,
-                now.date().isoformat(),
-                total.value,
-                now.isoformat(),
-                jumped=jumped,
-            )
-            data.total_water_m3 = total.value / 1000
-            data.daily_total_l = meter.litres
-            data.daily_reset = (
-                dt_util.parse_datetime(meter.since)
-                if meter.since
-                else dt_util.start_of_local_day(date.fromisoformat(meter.date))
-            )
-        if soft.value is not None:
-            data.soft_water_m3 = soft.value / 1000
-
-        state = await self._cloud_state()
-        # A cloud refresh may have stored a newer count during the wait.
-        # Keep it on failure and check any older answer against it.
-        assert self._ledger is not None  # loaded above
-        if (newest := self._ledger.counters.get("regenerations")) is not None:
-            counters["regenerations"] = newest
-        if state is not None:
-            _apply_cloud(data, state, counters, at)
-
-        self._save_ledger(Ledger(meter, counters))
-        return data
-
-    async def async_refresh_cloud(self) -> None:
-        """Fetch only the cloud values, for an action only the cloud shows.
-
-        They are added to the latest data, without reading the module. A
-        failure changes nothing; the next cycle reports it.
+        While the last cycle was fine, a failed check does not stop this one: it
+        is repeated in the next, and until then no jump of a counter is believed.
         """
-        state = await self._cloud_state()
-        if state is None or self.data is None:
-            return
-        # Taken after the request, so a cycle that finished meanwhile is kept.
-        data = replace(self.data)
-        assert self._ledger is not None  # loaded by the cycle that set data
-        counters = dict(self._ledger.counters)
-        _apply_cloud(data, state, counters, dt_util.now().timestamp())
-        self._save_ledger(replace(self._ledger, counters=counters))
-        # Not async_set_updated_data: that would mark a failed local cycle
-        # as successful and restart the poll interval.
-        self.data = data
-        self.async_update_listeners()
-
-    async def _cloud_state(self) -> dict[str, Any] | None:
-        """The cloud values; None without a cloud, while it fails, or after unload.
-
-        A cloud failure never affects the local values.
-        """
-        if self.cloud is None or self._cloud_rejected or self._closed:
-            return None
         try:
-            state = await self.cloud.get_state()
-        except JudoCloudAuthError:
-            self._cloud_auth_failed()
-            return None
-        except JudoCloudError as err:
-            _LOGGER.debug("cloud unavailable: %s", err)
-            return None
-        # Clears an issue left by the coordinator before a reload.
-        ir.async_delete_issue(self.hass, DOMAIN, self._cloud_issue_id)
-        return state
+            return await self._check_unit(attempts=CHECK_ATTEMPTS)
+        except JudoApiAuthError:
+            raise
+        except JudoApiError as err:
+            if not (self.model_confirmed and self.last_update_success):
+                raise
+            _LOGGER.debug("type and number not checked: %s", err)
+            return False
 
-    @property
-    def _cloud_issue_id(self) -> str:
-        return cloud_issue_id(self.config_entry.entry_id)
+    def _end_reauth(self) -> None:
+        """The password works (again): nobody needs to enter one."""
+        flows = self.hass.config_entries.flow
+        for flow in list(
+            self.config_entry.async_get_active_flows(self.hass, {SOURCE_REAUTH})
+        ):
+            flows.async_abort(flow["flow_id"])
 
-    def _cloud_auth_failed(self) -> None:
-        """Stop asking the cloud and raise a repair issue.
+    async def _read(self, family: Family, *, answered: bool) -> set[str]:
+        """Read what is due; the names of the readings that have a new value.
 
-        The same credentials would be rejected every cycle; reconfigure
-        reloads the entry with new ones.
+        answered: the module has just told who it is. Raises an error when it is gone:
+        nothing new could be read, and it does not tell that either.
         """
-        self._cloud_rejected = True
-        _LOGGER.warning(
-            "myjudo.eu rejected the cloud credentials; the cloud is not asked"
-            " again until the entry is reconfigured or reloaded"
-        )
-        ir.async_create_issue(
-            self.hass,
-            DOMAIN,
-            self._cloud_issue_id,
-            is_fixable=False,
-            severity=ir.IssueSeverity.WARNING,
-            translation_key="cloud_auth_failed",
-            translation_placeholders={"title": self.config_entry.title},
+        new: set[str] = set()
+        failed: dict[str, JudoApiError] = {}
+        gone: JudoApiError | None = None
+        in_vain = 0
+        for name, reading in READINGS.items():
+            if not self._due(name, reading, family):
+                continue
+            try:
+                value = await self.api.read(reading.register, family)
+            except JudoApiError as err:
+                _LOGGER.debug("no new value for %s: %s", name, err)
+                failed[name] = err
+                vain = isinstance(err, JudoApiConnectionError | JudoApiAuthError)
+                in_vain = in_vain + 1 if vain else 0
+                if in_vain == REQUESTS_IN_VAIN and not answered:
+                    # Is the module gone, or is it only about these registers?
+                    self._sure = False
+                    try:
+                        answered = await self._check_unit(attempts=1)
+                    except JudoApiError as no_answer:
+                        gone = no_answer
+                        break
+                continue
+            in_vain = 0
+            new.add(name)
+            self._values[name] = (value, time.monotonic())
+            self._failed.pop(name, None)
+            self._left_out.pop(name, None)
+            if name == "software_version":
+                self._update_device()
+        if gone and not new:
+            raise gone
+        if not new and not answered:
+            # Often there is only one register to read, or none that it knows.
+            self._sure = False
+            await self._check_unit(attempts=CHECK_ATTEMPTS)
+        for name, failure in failed.items():
+            if not isinstance(failure, JudoApiAuthError):
+                # A module may answer everything empty for a while (rate limit).
+                self._leave_out(name, failure, counts=bool(new))
+        return new
+
+    def _due(self, name: str, reading: Reading, family: Family) -> bool:
+        """Whether a register is read in this cycle."""
+        sensor = reading.sensor
+        if name == "total" and family.day_source != name:
+            sensor = "total_water"
+        if reading.register.command not in family.commands or (
+            sensor is not None and sensor not in self.async_contexts()
+        ):
+            return False
+        now = time.monotonic()
+        if now < self._left_out.get(name, 0):
+            return False
+        return name not in self._values or (
+            now - self._values[name][1] >= reading.interval
         )
 
+    def _leave_out(self, name: str, err: JudoApiError, *, counts: bool) -> None:
+        """Do not spend a request per cycle on a register the unit does not know."""
+        if name in self._values:
+            return
+        failed = self._failed[name] = self._failed.get(name, 0) + counts
+        unknown = isinstance(err, JudoApiUnsupportedError)
+        if unknown or failed >= FAILED_READS:
+            _LOGGER.debug("no value for %s from this unit", name)
+            self._left_out[name] = time.monotonic() + (DAY if unknown else HOUR)
+            del self._failed[name]
 
-def _apply_cloud(
-    data: JudoData, state: dict[str, Any], counters: dict[str, Counter], at: float
-) -> None:
-    """Add the cloud values; the regeneration counter is checked like the others."""
-    data.cloud_available = True
-    data.live_flow_l_per_h = state.get("live_flow_l_per_h")
-    data.input_hardness_dh = state.get("input_hardness_dh")
-    data.battery_backup_percent = state.get("battery_backup_percent")
-    data.days_until_maintenance = state.get("days_until_maintenance")
-    data.status = state.get("status_text")
-    if (regenerations := state.get("regeneration_count")) is not None:
-        counter = counters["regenerations"] = step(
-            counters.get("regenerations"),
-            regenerations,
-            at,
-            MAX_REGENERATIONS_PER_S,
-            REGENERATIONS_WIDTH,
-        )[0]
-        data.regeneration_count = counter.value
-    data.cloud_raw = {
-        key: state[key]
-        for key in (
-            "holiday_mode_raw",
-            "water_lock_raw",
-            "water_lock_active",
-            "regeneration_active",
-            "index_792_hex",
+    def _count(self, new: set[str], family: Family) -> None:
+        """Check the new readings of the counters (see daily.py)."""
+        if not self._sure:
+            # After a jump nobody has told yet whose counters these are.
+            return
+        now = dt_util.now()
+        for name in new & {"total", "soft"}:
+            jumped = self.counters.accept(
+                name, self._values[name][0], now, MAX_WATER_L_PER_S, WATER_WIDTH
+            )
+            if name == family.day_source:
+                self.counters.count_day(name, now, jumped=jumped)
+            if self.counters.jumped(name):
+                # It may be the meter of another unit: ask before it is confirmed.
+                self._sure = False
+
+    def _value(self, name: str) -> Any:
+        """The last value of a reading, unless it has become too old."""
+        if name not in self._values:
+            return None
+        value, at = self._values[name]
+        if time.monotonic() - at > READINGS[name].interval + KEEP_S:
+            return None
+        return value
+
+    def _cubic_metres(self, name: str) -> float | None:
+        litres = self.counters.value(name)
+        if litres is None or self._value(name) is None:
+            return None
+        return litres / 1000
+
+    def _hardness(self) -> int | None:
+        """The target hardness, once it is known which unit it is in."""
+        value = self._value("target_hardness")
+        unit = self._value("hardness_unit")
+        if value is None or (unit is None and "hardness_unit" not in self._left_out):
+            return None
+        return reg.hardness_dh(value, unit)
+
+    def _data(self, family: Family) -> JudoData:
+        """What the entities show."""
+        salt: reg.Salt | None = self._value("salt")
+        minutes: int | None = self._value("operating_minutes")
+        day = self.counters.day
+        if (
+            day is None
+            or day.source != family.day_source
+            or self._value(family.day_source) is None
+        ):
+            day = None
+        reset = None
+        if day is not None:
+            reset = (
+                dt_util.parse_datetime(day.since)
+                if day.since
+                else dt_util.start_of_local_day(day.day)
+            )
+        return JudoData(
+            target_hardness=self._hardness(),
+            salt_mass_kg=salt.mass_g / 1000 if salt else None,
+            salt_range_days=salt.range_days if salt else None,
+            salt_warning_days=self._value("salt_warning_days"),
+            service_contact=self._value("service_contact"),
+            total_water_m3=self._cubic_metres("total"),
+            soft_water_m3=self._cubic_metres("soft"),
+            daily_water_l=day.litres if day else None,
+            daily_reset=reset,
+            operating_days=minutes / 1440 if minutes is not None else None,
+            installation_date=self._value("installation_date"),
         )
-        if state.get(key) is not None
-    }
+
+    # --- actions ---
+
+    async def async_act(self, command: str) -> None:
+        """Let the unit do something; a failure is reported to the user."""
+        try:
+            await self._check_unit_for_action()
+        except JudoApiError as err:
+            raise _user_error("action_not_sent", error=str(err)) from err
+        assert self.model is not None  # known once the unit was checked
+        if command not in self.model.family.commands:
+            # A button from before the unit told its type.
+            raise _user_error("unsupported_command", name=self.model.name)
+        try:
+            await self.api.act(command)
+        except JudoApiAuthError as err:
+            raise _user_error("invalid_auth") from err
+        except (JudoApiUnsupportedError, JudoApiRefusedError) as err:
+            raise _user_error("action_failed", error=str(err)) from err
+        except JudoApiError as err:
+            # It may have been carried out all the same.
+            raise _user_error("action_unconfirmed", error=str(err)) from err
+
+    async def _check_unit_for_action(self) -> None:
+        """No command goes to another unit; one that closes the water is urgent.
+
+        If the unit was the right one until it stopped answering, the command is
+        sent even if nobody tells now who answers.
+        """
+        known = self.model_confirmed and not self._refused
+        try:
+            await self._check_unit(
+                attempts=1 if known else ATTEMPTS, urgent=True, hourly=False
+            )
+        except JudoApiError as err:
+            if not known:
+                raise
+            _LOGGER.debug("type and number not checked: %s", err)
+
+
+async def _ask[T](read: Callable[[], Awaitable[T]], attempts: int) -> T:
+    """Read something that everything else depends on, with several attempts."""
+    while True:
+        try:
+            return await read()
+        except JudoApiError:
+            attempts -= 1
+            if not attempts:
+                raise
+
+
+def _user_error(key: str, **placeholders: str) -> HomeAssistantError:
+    return HomeAssistantError(
+        translation_domain=DOMAIN,
+        translation_key=key,
+        translation_placeholders=placeholders,
+    )

@@ -5,14 +5,18 @@ from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.judo import _migrate_device, async_migrate_entry
 from custom_components.judo.const import CONF_COMMISSIONING_DATE, DOMAIN
 from custom_components.judo.coordinator import entry_device
+from custom_components.judo.models import SOFTENERS
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import (
+    area_registry as ar,
+    device_registry as dr,
+    entity_registry as er,
+)
 
 from .conftest import (
     DEVICE_NUMBER,
@@ -23,6 +27,7 @@ from .conftest import (
     setup_entry,
     state,
 )
+from .harness import MockConfigEntry
 
 LEGACY = (DOMAIN, "judo")
 KEYS = ("total_water", "daily_water", "connectivity")
@@ -74,25 +79,50 @@ async def test_device_is_identified_before_the_first_refresh(
     assert _device(hass, entry, LEGACY) is None
 
 
-async def test_static_info_is_read_again_until_it_succeeds(
-    hass: HomeAssistant, judo: FakeJudo, freezer: FrozenDateTimeFactory
+@pytest.mark.usefixtures("entity_registry_enabled_by_default")
+@pytest.mark.parametrize("answer", ["", "zz", "FF0001"])
+async def test_device_info_is_read_again_until_it_succeeds(
+    hass: HomeAssistant, judo: FakeJudo, freezer: FrozenDateTimeFactory, answer: str
 ) -> None:
-    """A failed version read is retried and then reaches the device (J6)."""
-    judo.registers["0100"] = ""
-    judo.registers["0E00"] = "zz"
+    """A failed read of version and date is repeated in the next cycle (J6)."""
+    judo.registers |= {"0100": answer, "0E00": answer}
     entry = make_entry()
     await setup_entry(hass, entry)
     device = _device(hass, entry, (DOMAIN, DEVICE_NUMBER))
     assert device.sw_version is None
-    judo.registers["0100"] = "000105"
-    judo.registers["0E00"] = "6553F100"
+    judo.registers |= {"0100": "000105", "0E00": "6553F100"}
     await next_cycle(hass, freezer)
     device = _device(hass, entry, (DOMAIN, DEVICE_NUMBER))
     assert device.sw_version == "5.01"
-    reads = judo.reads.copy()
-    await next_cycle(hass, freezer)
-    assert "0100" not in judo.reads[len(reads) :]
-    assert "0E00" not in judo.reads[len(reads) :]
+    assert state(hass, entry, "sensor", "installation_date").state == "2023-11-14"
+
+
+async def test_a_firmware_update_reaches_the_device(
+    hass: HomeAssistant, judo: FakeJudo, freezer: FrozenDateTimeFactory
+) -> None:
+    """The version is read hourly, and known again right after a restart (A10)."""
+    entry = make_entry()
+    await setup_entry(hass, entry)
+    judo.registers["0100"] = "000204"
+    for _ in range(12):
+        await next_cycle(hass, freezer)
+    assert _device(hass, entry, (DOMAIN, DEVICE_NUMBER)).sw_version == "4.02"
+    judo.broken |= set(default_registers())
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert _device(hass, entry, (DOMAIN, DEVICE_NUMBER)).sw_version == "4.02"
+
+
+async def test_the_serial_number_of_an_i_soft_pro(
+    hass: HomeAssistant, judo: FakeJudo
+) -> None:
+    """Shown as printed on the unit; the identifier stays what it always was."""
+    judo.registers |= {"FF00": "58", "0600": "10D36F28"}
+    number = str(int.from_bytes(bytes.fromhex("10D36F28"), "little"))
+    entry = make_entry(unique_id=f"judo-{number}")
+    await setup_entry(hass, entry)
+    device = _device(hass, entry, (DOMAIN, number))
+    assert device.serial_number == "282292008"
 
 
 async def test_entry_without_unique_id_uses_its_entry_id(
@@ -150,7 +180,7 @@ async def test_model_comes_from_the_entry_or_the_registry(
     )
     await hass.config_entries.async_setup(other.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert other.runtime_data.model == "i-soft"
+    assert other.runtime_data.unit.model == SOFTENERS[0x32]
 
 
 async def test_legacy_model_placeholder_is_not_a_model(
@@ -163,7 +193,7 @@ async def test_legacy_model_placeholder_is_not_a_model(
     _register_legacy(hass, entry)
     await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert entry.runtime_data.model is None
+    assert entry.runtime_data.unit.model is None
 
 
 async def test_unload(hass: HomeAssistant, judo: FakeJudo) -> None:
@@ -185,7 +215,8 @@ async def test_migration_renames_the_legacy_device_in_place(
     entry.add_to_hass(hass)
     before = _register_legacy(hass, entry)
     legacy_id = before["total_water"].device_id
-    dr.async_get(hass).async_update_device(legacy_id, area_id="utility_room")
+    area = ar.async_get(hass).async_create("Utility room").id
+    dr.async_get(hass).async_update_device(legacy_id, area_id=area)
 
     await setup_entry(hass, entry)
 
@@ -193,7 +224,7 @@ async def test_migration_renames_the_legacy_device_in_place(
     assert (entry.version, entry.minor_version) == (1, 2)
     device = _device(hass, entry, (DOMAIN, DEVICE_NUMBER))
     assert device.id == legacy_id
-    assert device.area_id == "utility_room"
+    assert device.area_id == area
     assert _device(hass, entry, LEGACY) is None
     ent_reg = er.async_get(hass)
     for old in before.values():
@@ -239,6 +270,9 @@ async def test_migration_moves_entities_to_an_existing_device(
     entry.add_to_hass(hass)
     entities = _register_legacy(hass, entry)
     legacy_id = entities["total_water"].device_id
+    er.async_get(hass).async_update_entity(
+        entities["total_water"].entity_id, disabled_by=er.RegistryEntryDisabler.USER
+    )
     existing = dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id, identifiers={(DOMAIN, DEVICE_NUMBER)}
     )
@@ -422,7 +456,7 @@ async def test_migration_moves_the_commissioning_date_to_the_options(
     await setup_entry(hass, entry)
     assert CONF_COMMISSIONING_DATE not in entry.data
     assert entry.options == {CONF_COMMISSIONING_DATE: "2024-03-01"}
-    assert entry.runtime_data.commissioning_date.isoformat() == "2024-03-01"
+    assert state(hass, entry, "sensor", "installation_date").state == "2024-03-01"
 
 
 async def test_migration_guards_for_direct_calls(hass: HomeAssistant) -> None:
@@ -439,10 +473,14 @@ async def test_migration_guards_for_direct_calls(hass: HomeAssistant) -> None:
 async def test_other_entry_updates_do_not_reload(
     hass: HomeAssistant, judo: FakeJudo
 ) -> None:
-    """Only a changed commissioning date reloads the entry."""
+    """Only what the user entered reloads it, not the title or the model it read."""
     entry = make_entry()
     await setup_entry(hass, entry)
-    coordinator = entry.runtime_data
+    assert entry.data["model"] == "i-soft K"
+    loaded = entry.runtime_data
     hass.config_entries.async_update_entry(entry, title="Softener")
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert entry.runtime_data is coordinator
+    assert entry.runtime_data is loaded
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "password": "x"})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.runtime_data is not loaded

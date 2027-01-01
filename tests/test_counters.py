@@ -5,21 +5,10 @@ from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
 import pytest
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    async_fire_time_changed,
-    mock_restore_cache_with_extra_data,
-)
 
-from custom_components.judo.coordinator import LEDGER_SAVE_DELAY_S, day_store
+from custom_components.judo.counters import SAVE_DELAY_S
 from custom_components.judo.daily import DROP_CONFIRM_READS, DROP_CONFIRM_S
-from homeassistant.components.button import DOMAIN as BUTTON_DOMAIN, SERVICE_PRESS
-from homeassistant.const import (
-    ATTR_ENTITY_ID,
-    EVENT_STATE_CHANGED,
-    STATE_UNAVAILABLE,
-    STATE_UNKNOWN,
-)
+from homeassistant.const import EVENT_STATE_CHANGED, STATE_UNKNOWN
 from homeassistant.core import (
     Event,
     EventStateChangedData,
@@ -41,6 +30,11 @@ from .conftest import (
     setup_counted,
     setup_entry,
     state,
+)
+from .harness import (
+    MockConfigEntry,
+    async_fire_time_changed,
+    mock_restore_cache_with_extra_data,
 )
 
 
@@ -97,10 +91,13 @@ async def test_identical_bad_reads_are_never_published(
     entry = make_entry()
     await setup_counted(hass, entry, freezer)
     judo.registers[register] = le(bad)
-    for _ in range(2 * DROP_CONFIRM_READS + int(DROP_CONFIRM_S // SCAN)):
+    for _ in range(int(DROP_CONFIRM_S // SCAN)):
         await next_cycle(hass, freezer)
-    assert state(hass, entry, "sensor", key).state == value
-    assert state(hass, entry, "sensor", "daily_water").state == "0"
+        assert state(hass, entry, "sensor", key).state == value
+        assert state(hass, entry, "sensor", "daily_water").state == "0"
+    for _ in range(2 * DROP_CONFIRM_READS):  # too old to be shown, not replaced
+        await next_cycle(hass, freezer)
+        assert state(hass, entry, "sensor", key).state == STATE_UNKNOWN
 
 
 @pytest.mark.parametrize("bad", [0, 0xFFFF])
@@ -122,6 +119,24 @@ async def test_identical_bad_regeneration_reads_are_never_published(
     cloud.payload = cloud_payload(regenerations=501)
     await next_cycle(hass, freezer)
     assert state(hass, entry, "sensor", "regeneration_count").state == "501"
+
+
+async def test_a_confirmed_jump_is_not_todays_water(
+    hass: HomeAssistant, judo: FakeJudo, freezer: FrozenDateTimeFactory
+) -> None:
+    """The meter follows it, the day goes on from there."""
+    entry = make_entry()
+    await setup_counted(hass, entry, freezer)
+    for reading, total, today in (
+        (100_050, "100.05", "50"),
+        (900_000, "100.05", "50"),
+        (900_010, "900.01", "50"),
+        (900_030, "900.03", "70"),
+    ):
+        judo.registers["2800"] = le(reading)
+        await next_cycle(hass, freezer)
+        assert state(hass, entry, "sensor", "total_water").state == total
+        assert state(hass, entry, "sensor", "daily_water").state == today
 
 
 async def test_a_drop_is_published_only_when_stable_for_an_hour(
@@ -243,6 +258,20 @@ async def test_unusable_last_values_are_no_seed(
     assert state(hass, entry, "sensor", "total_water").state == STATE_UNKNOWN
 
 
+async def test_a_stored_counter_counts_more_than_the_last_state(
+    hass: HomeAssistant, judo: FakeJudo, hass_storage: dict[str, Any]
+) -> None:
+    """The state may be older, for example after a crash."""
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    _restore(hass, entry, {"total_water": ("1.0", 1.0, "m³")})
+    key = f"judo.{entry.entry_id}.daily_baseline"
+    counters = {"total": {"value": 99_990, "at": 1791806000.0}}
+    hass_storage[key] = {"version": 1, "key": key, "data": {"counters": counters}}
+    await setup_entry(hass, entry)
+    assert state(hass, entry, "sensor", "total_water").state == "100.0"
+
+
 async def test_implausible_first_reading_after_a_seed_is_held(
     hass: HomeAssistant, judo: FakeJudo
 ) -> None:
@@ -255,7 +284,7 @@ async def test_implausible_first_reading_after_a_seed_is_held(
 
 
 async def test_upgrade_from_0_2_9_guards_the_first_reading(
-    hass: HomeAssistant, judo: FakeJudo, hass_storage: dict
+    hass: HomeAssistant, judo: FakeJudo, hass_storage: dict[str, Any]
 ) -> None:
     """0.2.9 stored only the day meter; its last reading guards the total counter."""
     entry = make_entry()
@@ -278,7 +307,7 @@ async def test_upgrade_from_0_2_9_guards_the_first_reading(
 async def test_unreadable_store_starts_over(
     hass: HomeAssistant,
     judo: FakeJudo,
-    hass_storage: dict,
+    hass_storage: dict[str, Any],
     freezer: FrozenDateTimeFactory,
 ) -> None:
     """A broken storage file must not take the sensors down."""
@@ -289,12 +318,12 @@ async def test_unreadable_store_starts_over(
 
 
 async def test_removing_the_entry_removes_the_stored_counters(
-    hass: HomeAssistant, judo: FakeJudo, hass_storage: dict
+    hass: HomeAssistant, judo: FakeJudo, hass_storage: dict[str, Any]
 ) -> None:
     """Nothing is left behind when the integration is removed."""
     entry = make_entry()
     await setup_entry(hass, entry)
-    key = day_store(hass, entry.entry_id).key
+    key = f"judo.{entry.entry_id}.daily_baseline"
     await hass.config_entries.async_unload(entry.entry_id)
     assert key in hass_storage  # flushed on unload
     await hass.config_entries.async_remove(entry.entry_id)
@@ -305,7 +334,7 @@ async def test_removing_the_entry_removes_the_stored_counters(
 async def test_counters_are_saved_in_batches_and_on_unload(
     hass: HomeAssistant,
     judo: FakeJudo,
-    hass_storage: dict,
+    hass_storage: dict[str, Any],
     freezer: FrozenDateTimeFactory,
 ) -> None:
     """Not every cycle writes the file; unload writes the latest state (L2)."""
@@ -313,113 +342,139 @@ async def test_counters_are_saved_in_batches_and_on_unload(
     key = f"judo.{entry.entry_id}.daily_baseline"
     await setup_counted(hass, entry, freezer)
     assert key not in hass_storage
-    for _ in range(int(LEDGER_SAVE_DELAY_S // SCAN)):
+    for _ in range(int(SAVE_DELAY_S // SCAN)):
         await next_cycle(hass, freezer)
     saved = hass_storage[key]["data"]["counters"]["total"]["at"]
-    judo.registers["2800"] = le(100_020)
+    judo.registers["2800"] = le(100_010)
     await next_cycle(hass, freezer)
     assert hass_storage[key]["data"]["counters"]["total"]["at"] == saved
+    for _ in range(int(SAVE_DELAY_S // SCAN)):
+        await next_cycle(hass, freezer)
+    assert hass_storage[key]["data"]["last_l"] == 100_010
+    judo.registers["2800"] = le(100_020)
+    await next_cycle(hass, freezer)
     await hass.config_entries.async_unload(entry.entry_id)
     assert hass_storage[key]["data"]["last_l"] == 100_020
 
 
-@pytest.mark.parametrize("from_button", [True, False])
 async def test_a_refresh_outliving_the_entry_writes_nothing(
     hass: HomeAssistant,
     judo: FakeJudo,
     cloud: FakeCloud,
-    hass_storage: dict,
+    hass_storage: dict[str, Any],
     freezer: FrozenDateTimeFactory,
-    from_button: bool,
 ) -> None:
-    """A cloud refresh still running at removal does not bring the file back (J3-5).
-
-    The button's refresh is an entry task and is cancelled (V-4); one started
-    otherwise finishes, but the removed entry's coordinator writes nothing.
-    """
+    """A cloud refresh still running at removal does not bring the file back (J3-5)."""
     entry = make_entry(cloud=True)
     await setup_counted(hass, entry, freezer)
-    key = day_store(hass, entry.entry_id).key
     cloud.hold = asyncio.Event()
     requests = len(cloud.urls)
-    if from_button:
-        await hass.services.async_call(
-            BUTTON_DOMAIN,
-            SERVICE_PRESS,
-            {ATTR_ENTITY_ID: entity_id(hass, entry, "button", "regeneration")},
-            blocking=True,
-        )
-    else:
-        refresh = hass.async_create_task(entry.runtime_data.async_refresh_cloud())
-    for _ in range(100):
+    refresh = hass.async_create_background_task(
+        entry.runtime_data.cloud.async_refresh(), "refresh"
+    )
+    while len(cloud.urls) == requests:
         await asyncio.sleep(0)
-    assert len(cloud.urls) == requests + 1  # the refresh waits for the cloud
     await hass.config_entries.async_remove(entry.entry_id)
+    key = f"judo.{entry.entry_id}.daily_baseline"
     assert key not in hass_storage
     cloud.payload = cloud_payload(regenerations=501)
     cloud.hold.set()
-    if not from_button:
-        await refresh
-    freezer.tick(LEDGER_SAVE_DELAY_S + 1)
+    await refresh
+    freezer.tick(SAVE_DELAY_S + 1)
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert key not in hass_storage
 
 
-@pytest.mark.parametrize("cloud_fails", [False, True])
-async def test_a_cycle_does_not_lower_a_newer_regeneration_count(
+async def test_an_older_cloud_answer_does_not_lower_the_count(
     hass: HomeAssistant,
     judo: FakeJudo,
     cloud: FakeCloud,
-    hass_storage: dict,
+    hass_storage: dict[str, Any],
     freezer: FrozenDateTimeFactory,
-    cloud_fails: bool,
 ) -> None:
-    """A cycle that waited for the cloud keeps the newest count (V-3, I02).
-
-    A cloud refresh stores 501 while the cycle waits. An older cloud answer
-    must not publish 500 again, even after a failed request and reload.
-    """
+    """501 stays, also after a failed request and a reload (V-3, I02)."""
     entry = make_entry(cloud=True)
     await setup_counted(hass, entry, freezer)
-    coordinator = entry.runtime_data
-    eid = entity_id(hass, entry, "sensor", "regeneration_count")
     seen: list[str] = []
+    eid = entity_id(hass, entry, "sensor", "regeneration_count")
 
     @callback
-    def _record(event: Event[EventStateChangedData]) -> None:
+    def record(event: Event[EventStateChangedData]) -> None:
         if event.data["entity_id"] == eid and event.data["new_state"] is not None:
             seen.append(event.data["new_state"].state)
-            # The next successful request gets an older snapshot.
-            cloud.payload = cloud_payload(regenerations=500)
 
-    hass.bus.async_listen(EVENT_STATE_CHANGED, _record)
-    cloud.hold = asyncio.Event()
-    refresh = hass.async_create_task(coordinator.async_refresh_cloud())
-    for _ in range(50):
-        await asyncio.sleep(0)
-    judo.reads.clear()
-    cycle = hass.async_create_task(coordinator.async_refresh())
-    for _ in range(200):
-        await asyncio.sleep(0)
-    assert judo.reads[-1] == "2900"  # the cycle waits for the cloud
+    hass.bus.async_listen(EVENT_STATE_CHANGED, record)
     cloud.payload = cloud_payload(regenerations=501)
-    # FakeCloud checks connectivity on arrival, before waiting on hold.
-    # The refresh is already connected and the cycle is still queued.
-    cloud.down = cloud_fails
-    cloud.hold.set()
-    cloud.hold = None
-    await refresh
-    await cycle
-    assert seen[0] == "501"
-    if cloud_fails:
-        assert seen[-1] == STATE_UNAVAILABLE
-        # Unload flushes the failed cycle's ledger before the next read.
-        await hass.config_entries.async_unload(entry.entry_id)
-        key = day_store(hass, entry.entry_id).key
-        assert hass_storage[key]["data"]["counters"]["regenerations"]["value"] == 501
-        cloud.down = False
-        await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done(wait_background_tasks=True)
+    await next_cycle(hass, freezer)
+    cloud.payload = cloud_payload(regenerations=500)
+    await next_cycle(hass, freezer)
+    cloud.down = True
+    await next_cycle(hass, freezer)
+    cloud.down = False
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
     assert state(hass, entry, "sensor", "regeneration_count").state == "501"
+    assert seen[0] == "501"
     assert "500" not in seen
+
+
+async def test_a_new_unit_has_not_regenerated_yet(
+    hass: HomeAssistant,
+    judo: FakeJudo,
+    cloud: FakeCloud,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """0 is shown once it is confirmed, and 1 after the first regeneration."""
+    cloud.payload = cloud_payload(regenerations=0)
+    entry = make_entry(cloud=True)
+    await setup_entry(hass, entry)
+    assert state(hass, entry, "sensor", "regeneration_count").state == STATE_UNKNOWN
+    await next_cycle(hass, freezer)
+    assert state(hass, entry, "sensor", "regeneration_count").state == "0"
+    await next_cycle(hass, freezer)
+    cloud.payload = cloud_payload(regenerations=1)
+    await next_cycle(hass, freezer)
+    assert state(hass, entry, "sensor", "regeneration_count").state == "1"
+
+
+@pytest.mark.parametrize(
+    ("counters", "count"),
+    [
+        ({"soft": {"value": 79_990, "at": 1791806000.0}}, "0"),
+        # Its first reading waits for a second one: until then there is no count.
+        ({}, STATE_UNKNOWN),
+    ],
+)
+async def test_an_update_moves_the_day_of_a_softwell_to_the_soft_water(
+    hass: HomeAssistant,
+    judo: FakeJudo,
+    hass_storage: dict[str, Any],
+    freezer: FrozenDateTimeFactory,
+    counters: dict[str, Any],
+    count: str,
+) -> None:
+    """Today's count of the total counter does not continue with the other one."""
+    judo.registers["FF00"] = "34"
+    entry = make_entry()
+    key = f"judo.{entry.entry_id}.daily_baseline"
+    hass_storage[key] = {
+        "version": 1,
+        "key": key,
+        "data": {
+            "date": "2026-10-12",
+            "base_l": 1_000,
+            "last_l": 1_050,
+            "since": None,
+            "counters": counters,
+        },
+    }
+    await setup_entry(hass, entry)
+    daily = state(hass, entry, "sensor", "daily_water")
+    assert daily.state == count
+    if count == STATE_UNKNOWN:
+        await next_cycle(hass, freezer)
+        daily = state(hass, entry, "sensor", "daily_water")
+        assert daily.state == "0"
+        return
+    assert daily.attributes["last_reset"] == "2026-10-12T05:00:00-07:00"

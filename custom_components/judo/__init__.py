@@ -1,6 +1,7 @@
 """JUDO Water Treatment integration."""
 
 import logging
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
@@ -11,20 +12,21 @@ from homeassistant.helpers import (
     issue_registry as ir,
 )
 
-from .commissioning import parse_date
+from .cloud_coordinator import JudoCloudCoordinator, cloud_issue_id
 from .const import CONF_COMMISSIONING_DATE, CONF_MODEL, DOMAIN
 from .coordinator import (
-    LEGACY_MODEL,
     JudoConfigEntry,
     JudoCoordinator,
+    JudoRuntimeData,
     async_get_api,
     async_get_cloud,
-    cloud_issue_id,
-    day_store,
     device_is_shared,
     device_number,
     entry_device,
+    known_model,
+    unit_issue_id,
 )
+from .counters import Counters, async_remove_counters
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,7 +34,6 @@ PLATFORMS: list[Platform] = [
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
-    Platform.SWITCH,
 ]
 
 # Before 0.3.0 every installation registered its device under this
@@ -43,85 +44,77 @@ LEGACY_DEVICE_IDENTIFIER = (DOMAIN, "judo")
 async def async_setup_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> bool:
     """Set up JUDO integration from a config entry.
 
-    The connectivity module's firmware rate-limits API requests to ~11s
-    apart, so a full refresh takes 2-3 minutes. Setup does not wait for the
-    module: entities appear immediately as 'unknown' and populate as the
-    throttled first refresh progresses in the background. While the module
-    does not answer, the entry stays loaded: Connected shows off, the
-    sensors are unavailable until the module answers again, and the stored
-    counters keep guarding the next readings. Rejected credentials start a
-    reauthentication from the refresh.
+    The module allows one request about every eleven seconds, so a full refresh
+    takes one to two minutes. Setup does not wait for it: the entities appear
+    at once as 'unknown' and get their values when the first refresh in the
+    background is done. While the module does not answer, the entry stays loaded:
+    Connected shows off, the sensors are unavailable until the module answers
+    again, and the stored counters keep guarding the next readings.
     """
-    coordinator = JudoCoordinator(
-        hass,
-        entry,
-        async_get_api(hass, entry.data),
-        model=_known_model(hass, entry),
-        cloud=async_get_cloud(hass, entry.data),
-        commissioning_date=parse_date(entry.options.get(CONF_COMMISSIONING_DATE)),
+    counters = Counters(hass, entry.entry_id)
+    await counters.async_load()
+    unit = JudoCoordinator(
+        hass, entry, async_get_api(hass, entry.data), counters, known_model(hass, entry)
     )
-    entry.runtime_data = coordinator
+    client = async_get_cloud(hass, entry.data)
+    cloud = JudoCloudCoordinator(hass, entry, client, unit) if client else None
+    entry.runtime_data = JudoRuntimeData(unit, cloud, counters)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
-    entry.async_create_background_task(
-        hass, coordinator.async_refresh(), name="judo first refresh"
-    )
+    settings = _settings(entry)
+
+    async def updated(hass: HomeAssistant, entry: JudoConfigEntry) -> None:
+        """Reload when the user changed something, in whichever form."""
+        if _settings(entry) != settings:
+            if entry.options != settings[1]:
+                _follow_commissioning_date(hass, entry)
+            hass.config_entries.async_schedule_reload(entry.entry_id)
+
+    entry.async_on_unload(entry.add_update_listener(updated))
+    for coordinator in (unit, cloud):
+        if coordinator is not None:
+            entry.async_create_background_task(
+                hass, coordinator.async_refresh(), name=f"{coordinator.name} first"
+            )
     return True
 
 
-def _known_model(hass: HomeAssistant, entry: JudoConfigEntry) -> str | None:
-    """The model from the entry or the device registry; None until it is read."""
-    if model := entry.data.get(CONF_MODEL):
-        return str(model)
-    device = entry_device(
-        dr.async_get(hass), (DOMAIN, device_number(entry)), entry.entry_id
-    )
-    if device is None or device.model in (None, LEGACY_MODEL):
-        return None
-    return device.model
+def _settings(entry: ConfigEntry) -> tuple[dict[str, Any], dict[str, Any]]:
+    """What the user entered; the model is stored by the integration itself."""
+    return {**entry.data, CONF_MODEL: None}, dict(entry.options)
 
 
-async def _async_options_updated(hass: HomeAssistant, entry: JudoConfigEntry) -> None:
-    """Reload when the commissioning date changed in the options.
-
-    Reconfigure and reauth reload the entry themselves.
-    """
-    date = parse_date(entry.options.get(CONF_COMMISSIONING_DATE))
-    if date == entry.runtime_data.commissioning_date:
-        return
-    if date is not None:
-        _enable_installation_date(hass, entry)
-    hass.config_entries.async_schedule_reload(entry.entry_id)
-
-
-def _enable_installation_date(hass: HomeAssistant, entry: JudoConfigEntry) -> None:
-    """Enable the installation date the integration disabled for lack of a date.
+def _follow_commissioning_date(hass: HomeAssistant, entry: JudoConfigEntry) -> None:
+    """Show the installation date only when it is the one the user entered.
 
     The default only applies when the entity is first registered. An entity
     the user disabled stays disabled.
     """
     ent_reg = er.async_get(hass)
-    entity_id = ent_reg.async_get_entity_id(
-        Platform.SENSOR, DOMAIN, f"{entry.entry_id}_installation_date"
-    )
-    registered = ent_reg.async_get(entity_id) if entity_id else None
-    if (
-        registered is not None
-        and registered.disabled_by is er.RegistryEntryDisabler.INTEGRATION
-    ):
-        ent_reg.async_update_entity(registered.entity_id, disabled_by=None)
+    off = er.RegistryEntryDisabler.INTEGRATION
+    before, after = (off, None) if entry.options else (None, off)
+    for entity in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
+        if (
+            entity.unique_id == f"{entry.entry_id}_installation_date"
+            and entity.disabled_by is before
+        ):
+            ent_reg.async_update_entity(entity.entity_id, disabled_by=after)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> bool:
     """Unload a config entry; the counters are written first."""
-    await entry.runtime_data.async_flush()
+    await entry.runtime_data.counters.async_close()
+    # What is still true is found again; a disabled entry has no issues.
+    ir.async_delete_issue(hass, DOMAIN, unit_issue_id(entry.entry_id))
+    ir.async_delete_issue(hass, DOMAIN, cloud_issue_id(entry.entry_id))
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: JudoConfigEntry) -> None:
-    """Remove the stored counters and the cloud repair issue along with the entry."""
-    await day_store(hass, entry.entry_id).async_remove()
-    ir.async_delete_issue(hass, DOMAIN, cloud_issue_id(entry.entry_id))
+    """Remove the stored counters and all repair issues along with the entry."""
+    await async_remove_counters(hass, entry.entry_id)
+    for domain, issue_id in list(ir.async_get(hass).issues):
+        if domain == DOMAIN and entry.entry_id in issue_id:
+            ir.async_delete_issue(hass, domain, issue_id)
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

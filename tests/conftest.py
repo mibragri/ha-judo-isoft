@@ -7,27 +7,27 @@ made up.
 
 import asyncio
 from collections.abc import Generator
+from dataclasses import dataclass, field
 import re
 from typing import Any
-from unittest.mock import PropertyMock, patch
+from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 from aiohttp import ClientConnectionError
 from freezegun.api import FrozenDateTimeFactory
 import pytest
-from pytest_homeassistant_custom_component.common import (
-    MockConfigEntry,
-    async_fire_time_changed,
-)
-from pytest_homeassistant_custom_component.test_util.aiohttp import (
-    AiohttpClientMocker,
-    AiohttpClientMockResponse,
-)
 from yarl import URL
 
 from custom_components.judo.const import DOMAIN
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
+
+from .harness import (
+    AiohttpClientMocker,
+    AiohttpClientMockResponse,
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 
 HOST = "192.0.2.10"  # documentation address (RFC 5737)
 DEVICE_NUMBER = "12345678"
@@ -49,7 +49,8 @@ def default_registers() -> dict[str, str]:
         "0600": le(int(DEVICE_NUMBER)),
         "0100": "000104",  # software 4.01
         "0E00": "6553F100",  # 2023-11-14, big-endian timestamp
-        "5100": "0F00",  # 15 °dH
+        "5100": "0F00",  # 15
+        "2300": "00",  # °dH
         "5600": le(25000, 2) + le(120, 2),  # 25 kg, 120 days
         "5700": "0E",  # 14 days
         "5800": "FFFFFFFF",  # no service contact
@@ -59,30 +60,53 @@ def default_registers() -> dict[str, str]:
     }
 
 
+@dataclass(kw_only=True)
+class Reply:
+    """One answer that differs from what the module normally sends."""
+
+    data: str = ""
+    status: int = 200
+    headers: dict[str, str] = field(default_factory=dict)
+    exc: Exception | None = None
+
+
 class FakeJudo:
     """Answers the connectivity module's REST API."""
 
-    def __init__(self, aioclient_mock: AiohttpClientMocker) -> None:
+    def __init__(self, aioclient_mock: AiohttpClientMocker, host: str = HOST) -> None:
         """Register the fake on the client mock."""
         self.registers = default_registers()
         self.status: dict[str, int] = {}
         self.broken: set[str] = set()  # registers that raise a connection error
         self.bodies: dict[str, str] = {}  # registers answering with a raw body
+        self.once: dict[str, list[Reply]] = {}  # taken first, one per request
+        self.urls: list[URL] = []
         self.writes: list[str] = []
         self.reads: list[str] = []
         # When set, requests for these registers wait until the event is set.
         self.hold: dict[str, asyncio.Event] = {}
-        pattern = re.compile(rf"^http://{re.escape(HOST)}/api/rest/")
+        pattern = re.compile(rf"^https?://{re.escape(host)}(:\d+)?/api/rest/")
         aioclient_mock.get(pattern, side_effect=self._handle)
         aioclient_mock.post(pattern, side_effect=self._handle)
 
     async def _handle(
         self, method: str, url: URL, data: Any
     ) -> AiohttpClientMockResponse:
+        self.urls.append(url)
         register = url.path.rsplit("/", 1)[1]
         (self.writes if method.upper() == "POST" else self.reads).append(register)
         if register in self.hold:
             await self.hold[register].wait()
+        if self.once.get(register):
+            reply = self.once[register].pop(0)
+            return AiohttpClientMockResponse(
+                method,
+                url,
+                status=reply.status,
+                headers=reply.headers,
+                json={"data": reply.data},
+                exc=reply.exc,
+            )
         if register in self.broken:
             return AiohttpClientMockResponse(
                 method, url, exc=ClientConnectionError("down")
@@ -91,11 +115,17 @@ class FakeJudo:
             return AiohttpClientMockResponse(method, url, status=self.status[register])
         if register in self.bodies:
             return AiohttpClientMockResponse(method, url, text=self.bodies[register])
-        if method.upper() == "POST":
-            return AiohttpClientMockResponse(method, url, json={"data": ""})
         return AiohttpClientMockResponse(
             method, url, json={"data": self.registers.get(register, "")}
         )
+
+
+def table(index: int, values: dict[int, int]) -> str:
+    """A register of 32 bytes as the cloud sends it: "<n>:" and hex."""
+    raw = bytearray(32)
+    for position, value in values.items():
+        raw[position] = value
+    return f"{index - 790}:{raw.hex().upper()}"
 
 
 def cloud_payload(
@@ -106,21 +136,54 @@ def cloud_payload(
     regenerating: bool = False,
     battery: int = 80,
     maintenance_hours: int = 240,
-    mode: int = 0,
-    water_lock: int = 0,
+    valve: int = 0,
+    variant: int = 0,
+    number: str | None = DEVICE_NUMBER,
+    dt: str = "0x43",
+    status: str = "online",
+    age: int = 0,
 ) -> dict[str, Any]:
-    """A myjudo.eu device-data answer with made-up values."""
-    i790 = "00" * 17 + le(flow, 2) + "00" * 8 + le(hardness, 1)
-    i791 = "00" + le(1 if regenerating else 0, 1) + "00" * 29 + le(regenerations, 2)
-    i792 = "00" + le(water_lock, 1) + "00" * 17 + le(mode, 1)
-    registers = {
-        "7": {"data": le(maintenance_hours, 2)},
-        "93": {"data": "000000" + le(battery, 1)},
-        "790": {"data": i790},
-        "791": {"data": i791},
-        "792": {"data": i792},
+    """A myjudo.eu device-data answer with made-up values.
+
+    The structure is that of a published answer of an i-soft; valve is byte 0 and
+    variant byte 18 of register 792.
+    """
+    registers: dict[str, Any] = {
+        "7": le(maintenance_hours, 2) + "07001500",
+        "93": "000000" + le(battery, 1) + "00",
+        "790": table(
+            790,
+            # What is next to the values that are used is not 0.
+            {1: 2, 15: 9, 16: flow & 0xFF, 17: flow >> 8, 18: 9, 26: hardness, 27: 9},
+        ),
+        "791": table(
+            791,
+            # 0xC0 is set on units that do not regenerate.
+            {
+                0: 0xC1 if regenerating else 0xC0,
+                29: 9,
+                30: regenerations & 0xFF,
+                31: regenerations >> 8,
+            },
+        ),
+        "792": table(792, {0: valve, 1: 0x38, 18: variant}),
     }
-    return {"status": "ok", "data": [{"data": [{"data": registers}]}]}
+    if number is not None:
+        registers["3"] = le(int(number))
+    data: dict[str, Any] = {
+        index: {"data": value, "st": "OK", "er": ""}
+        for index, value in registers.items()
+    }
+    data |= {"793": None, "794": None, "lu": "2026-10-12 12:00:00", "df": age}
+    device = {"da": "0x1", "dt": dt, "sv": "4.01", "data": data}
+    module = {"serialnumber": "0", "status": status, "data": [device]}
+    return {"status": "ok", "data": [module]}
+
+
+def cloud_registers(payload: dict[str, Any], unit: int = 0) -> dict[str, Any]:
+    """The registers of a unit in a payload."""
+    registers: dict[str, Any] = payload["data"][unit]["data"][0]["data"]
+    return registers
 
 
 class FakeCloud:
@@ -178,6 +241,16 @@ def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_complaint_of_home_assistant(
+    caplog: pytest.LogCaptureFixture,
+) -> Generator[None]:
+    """Fail where Home Assistant logs that the integration uses something outdated."""
+    yield
+    for record in caplog.get_records("call"):
+        assert "Detected that custom integration" not in record.getMessage()
+
+
+@pytest.fixture(autouse=True)
 def fixed_start_time(freezer: FrozenDateTimeFactory) -> None:
     """Start every test at the same instant, far from midnight in the test time zone.
 
@@ -192,6 +265,14 @@ def no_rate_limit_wait() -> Generator[None]:
     """Do not wait the module's rate-limit gap in tests."""
     with patch("custom_components.judo.api.MIN_API_GAP", 0):
         yield
+
+
+@pytest.fixture(autouse=True)
+def waited() -> Generator[AsyncMock]:
+    """How long a config flow waits for a module; no time passes."""
+    sleep = AsyncMock()
+    with patch("custom_components.judo.config_flow.asyncio", Mock(sleep=sleep)):
+        yield sleep
 
 
 @pytest.fixture
@@ -230,6 +311,7 @@ def make_entry(
         entry_data |= {"cloud_user": CLOUD_USER, "cloud_password": CLOUD_PASSWORD}
     entry_data |= data or {}
     kwargs.setdefault("unique_id", UNIQUE_ID)
+    kwargs.setdefault("minor_version", 2)
     kwargs.setdefault("title", f"JUDO i-soft K ({DEVICE_NUMBER})")
     return MockConfigEntry(
         domain=DOMAIN, data=entry_data, options=options or {}, **kwargs

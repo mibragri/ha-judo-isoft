@@ -7,15 +7,14 @@ rules:
     status: done
     comment: |
       Every 5 minutes. The module only honours one request about every 11 s.
-      A cycle reads three registers; settings are read hourly, static device
-      info until it answered, operating time only while its sensor is enabled,
-      and optional registers that stay empty not at all.
+      A cycle reads three registers; settings are read hourly, other values only
+      while their sensor is enabled, and registers the unit does not know daily.
   brands:
     status: done
     comment: Own artwork in custom_components/judo/brand/.
   common-modules:
     status: done
-    comment: coordinator.py and entity.py (CoordinatorEntity base for all platforms).
+    comment: coordinator.py, cloud_coordinator.py and entity.py (base of all platforms).
   config-flow-test-coverage: done
   config-flow: done
   dependency-transparency:
@@ -34,24 +33,24 @@ rules:
     status: exempt
     comment: The integration does not provide triggers.
   entity-event-setup:
-    status: exempt
-    comment: Entities do not subscribe to events; the switch only restores its state.
+    status: done
+    comment: Days in service follows midnight, from async_added_to_hass on.
   entity-unique-id: done
   has-entity-name: done
   runtime-data: done
   test-before-configure: done
   test-before-setup:
-    status: exempt
+    status: done
     comment: |
-      Deliberately not done. The entry must load while the module is down
-      (Connected shows off, actions report errors, stored counters stay), and
-      one request can wait 11 s for the module's rate limit. The first refresh
-      runs in the background; HTTP 401 there starts reauthentication.
+      The entry loads while the module is down (Connected shows off, actions
+      report errors, stored counters stay), and one request can wait 11 s for the
+      module's rate limit. So the first refresh runs in the background and the
+      entities exist without it; lasting HTTP 401 starts reauthentication.
   unique-config-entry: done
   # Silver
   action-exceptions:
     status: done
-    comment: Buttons and the switch raise a translated HomeAssistantError when a write fails.
+    comment: Buttons raise a translated HomeAssistantError when an action fails.
   config-entry-unloading: done
   docs-configuration-parameters: done
   docs-installation-parameters: done
@@ -60,9 +59,8 @@ rules:
   log-when-unavailable:
     status: done
     comment: |
-      The coordinator logs once when the module becomes unavailable and once
-      when it is back; a rejected cloud login logs once, raises a repair issue
-      and stops the cloud requests until the entry is reloaded.
+      The coordinators log once when the module or the cloud becomes unavailable
+      (as information since Home Assistant 2026.12) and once when it is back.
   parallel-updates: done
   reauthentication-flow: done
   test-coverage:
@@ -72,14 +70,13 @@ rules:
   devices: done
   diagnostics: done
   discovery:
-    status: exempt
-    comment: |
-      The connectivity module announces no service (no mDNS/SSDP), and its
-      network interface has no documented MAC prefix that DHCP discovery
-      could match.
+    status: done
+    comment: DHCP, by the module's host name connectivity-XXXXX.
   discovery-update-info:
-    status: exempt
-    comment: No discovery (see discovery).
+    status: done
+    comment: |
+      A discovered module is asked for its device number if the unit of an entry
+      does not answer at its own address; that entry gets the new one.
   docs-data-update: done
   docs-examples: done
   docs-known-limitations: done
@@ -99,7 +96,9 @@ rules:
   reconfiguration-flow: done
   repair-issues:
     status: done
-    comment: myjudo.eu rejecting the cloud credentials raises a repair issue.
+    comment: |
+      Another unit at the address, lasting rejection of the cloud account, and
+      automations or scripts that use an entity that was removed.
   stale-devices:
     status: exempt
     comment: One config entry is one unit; the device goes with the entry.

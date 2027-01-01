@@ -1,9 +1,10 @@
 {
   "config": {
+    "flow_title": "JUDO module at {host}",
     "step": {
       "user": {
         "title": "JUDO connectivity module",
-        "description": "Connect to the JUDO connectivity module on your local network. The cloud fields are optional: fill them in to add live flow, regeneration count and battery-backup values from myjudo.eu.",
+        "description": "Connect to the JUDO connectivity module on your local network. Its REST interface must be switched on at the unit. The cloud fields are optional: with a myjudo.eu account the integration also shows live flow, number of regenerations, status and the emergency battery.",
         "data": {
           "host": "IP address or hostname",
           "username": "Username",
@@ -13,7 +14,7 @@
           "commissioning_date": "Commissioning date (optional)"
         },
         "data_description": {
-          "host": "Address of the connectivity module on your network, for example 192.168.1.50.",
+          "host": "Address of the connectivity module on your network, for example 192.168.1.50. Put https:// in front only if the module answers on HTTPS alone.",
           "username": "API user on the connectivity module (factory setting: admin).",
           "password": "Password of that user on the connectivity module (factory setting: Connectivity).",
           "cloud_user": "Your myjudo.eu login. Leave blank to use the local connection only.",
@@ -23,7 +24,7 @@
       },
       "reconfigure": {
         "title": "Update connection",
-        "description": "Password fields stay empty: leave them blank to keep the stored passwords. Clear the myjudo.eu account to stop using the cloud.",
+        "description": "Stored passwords are not shown. Leave the fields blank to keep them. To stop using the cloud, clear the field with the myjudo.eu account.",
         "data": {
           "host": "IP address or hostname",
           "username": "Username",
@@ -32,11 +33,11 @@
           "cloud_password": "myjudo.eu password (optional)"
         },
         "data_description": {
-          "host": "Address of the connectivity module on your network, for example 192.168.1.50.",
+          "host": "Address of the connectivity module on your network, for example 192.168.1.50. Put https:// in front only if the module answers on HTTPS alone.",
           "username": "API user on the connectivity module (factory setting: admin).",
           "password": "Leave blank to keep the stored password.",
           "cloud_user": "Your myjudo.eu login. Leave blank to use the local connection only.",
-          "cloud_password": "Leave blank to keep the stored myjudo.eu password."
+          "cloud_password": "Leave blank to keep the stored myjudo.eu password. Another account needs its own."
         }
       },
       "reauth_confirm": {
@@ -53,18 +54,22 @@
       }
     },
     "error": {
-      "cannot_connect": "Failed to connect",
-      "invalid_auth": "Invalid authentication",
-      "cloud_cannot_connect": "Could not reach myjudo.eu",
+      "cannot_connect": "The module did not give a usable answer: {error}",
+      "invalid_auth": "The connectivity module rejected the username or password.",
+      "cloud_cannot_connect": "No usable answer from myjudo.eu: {error}",
       "cloud_invalid_auth": "myjudo.eu rejected the credentials",
       "cloud_password_required": "Enter the myjudo.eu password for this account",
-      "unsupported_device": "This JUDO unit is not a known water softener. It was not set up, because the softener commands can close the valve of other units."
+      "unsupported_device": "The unit reports type {type}, which is not a known water softener. It was not set up, because the softener commands can close the valve of other units.",
+      "invalid_host": "This is not an address.",
+      "cloud_user_required": "Enter the myjudo.eu account this password belongs to, or clear the password",
+      "date_in_future": "This date is in the future",
+      "wrong_device": "Another JUDO unit answers at this address. If your unit has a new address, enter that one under Reconfigure. To use the unit found here as well, add it as a new device."
     },
     "abort": {
       "already_configured": "Device is already configured.",
+      "address_updated": "This unit was already set up, but not found at its old address. It now uses the address, username and password you entered.",
       "reconfigure_successful": "Re-configuration was successful — the integration will reload.",
-      "reauth_successful": "Re-authentication was successful.",
-      "wrong_device": "This address belongs to a different JUDO unit. Add it as a new device instead."
+      "reauth_successful": "Re-authentication was successful."
     }
   },
   "options": {
@@ -78,6 +83,9 @@
           "commissioning_date": "The date your unit was installed. The device's own installation date is not reliable; with this date the integration shows the right one and counts the days in service."
         }
       }
+    },
+    "error": {
+      "date_in_future": "This date is in the future"
     }
   },
   "entity": {
@@ -86,7 +94,7 @@
         "name": "Target water hardness"
       },
       "salt_storage_mass": {
-        "name": "Salt storage capacity"
+        "name": "Salt remaining"
       },
       "salt_range": {
         "name": "Salt range"
@@ -135,8 +143,9 @@
         "state": {
           "normal": "Normal",
           "regenerating": "Regenerating",
-          "valve_locked": "Valve locked",
-          "leakage_protection": "Leakage protection"
+          "vacation": "Vacation mode",
+          "valve_locked": "Water shut off",
+          "leakage_alarm": "Leakage alarm"
         }
       }
     },
@@ -150,22 +159,17 @@
         "name": "Start regeneration"
       },
       "leakage_close": {
-        "name": "Activate leakage protection"
+        "name": "Close water supply"
       },
       "leakage_open": {
-        "name": "Deactivate leakage protection"
-      }
-    },
-    "switch": {
-      "vacation_mode": {
-        "name": "Vacation mode"
+        "name": "Open water supply"
+      },
+      "vacation_start": {
+        "name": "Start vacation mode"
       }
     }
   },
   "exceptions": {
-    "write_failed": {
-      "message": "Writing to the module failed: {error}"
-    },
     "invalid_auth": {
       "message": "The connectivity module rejected the username or password."
     },
@@ -173,13 +177,56 @@
       "message": "Reading from the connectivity module failed: {error}"
     },
     "unsupported_device": {
-      "message": "The unit at this address reports type {code} ({name}), which is not a known water softener. It is not read, because the softener commands can close the valve of other units."
+      "message": "The unit at this address reports type {type}, which is not a known water softener. Nothing else is read from it or sent to it, because the softener commands can close the valve of other units."
+    },
+    "action_failed": {
+      "message": "The unit did not carry out the command: {error}"
+    },
+    "action_not_sent": {
+      "message": "The command was not sent, because the module did not tell which unit it belongs to: {error}"
+    },
+    "action_unconfirmed": {
+      "message": "The module did not confirm the command: {error}. Check at the unit whether it was carried out."
+    },
+    "action_pending": {
+      "message": "The command is still waiting for its turn; it is not sent twice."
+    },
+    "wrong_device": {
+      "message": "Another JUDO unit answers at {host}. Nothing is read from it or sent to it."
+    },
+    "cloud_invalid_auth": {
+      "message": "myjudo.eu rejected the account or its password."
+    },
+    "cloud_failed": {
+      "message": "Reading from myjudo.eu failed: {error}"
+    },
+    "unsupported_command": {
+      "message": "This unit ({name}) does not know this command."
     }
   },
   "issues": {
     "cloud_auth_failed": {
       "title": "myjudo.eu rejected the cloud credentials",
-      "description": "The cloud account configured for {title} was rejected by myjudo.eu. Live values from the cloud are unavailable until you enter working credentials: open the integration and choose Reconfigure."
+      "description": "myjudo.eu keeps rejecting the cloud account configured for {title}. The values from the cloud are unavailable until it accepts the account again; it is asked once a day. If the password was changed, open the integration and choose Reconfigure."
+    },
+    "wrong_device": {
+      "title": "Another JUDO unit answers for {title}",
+      "description": "The unit at {host} has a different device number than {title}. Its values are not shown and no command is sent to it. Open the integration, choose Reconfigure and enter the address of the right module. If the unit was replaced, add it as a new device."
+    },
+    "unsupported_device": {
+      "title": "No water softener answers for {title}",
+      "description": "The unit at the address of {title} reports type {type}, which is not a known water softener. It is not read and no command is sent to it. If it is the right unit, please report the type; otherwise open the integration, choose Reconfigure and enter the address of the right module."
+    },
+    "removed_entity": {
+      "title": "A removed JUDO entity is still used",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "A removed JUDO entity is still used",
+            "description": "The entity `{entity_id}` no longer exists, but is still used by:\n\n{used_by}\n\nIt was removed by an update (see the release notes), or because the myjudo.eu account or the commissioning date was removed. Remove it there or use another entity, then confirm this message."
+          }
+        }
+      }
     }
   }
 }

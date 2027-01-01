@@ -21,7 +21,7 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up the binary sensors of a config entry."""
-    async_add_entities([JudoConnectivity(entry.runtime_data)])
+    async_add_entities([JudoConnectivity(entry.runtime_data.unit)])
 
 
 class JudoConnectivity(JudoEntity, BinarySensorEntity):

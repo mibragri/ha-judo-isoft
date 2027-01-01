@@ -1,9 +1,10 @@
 {
   "config": {
+    "flow_title": "JUDO-Modul unter {host}",
     "step": {
       "user": {
         "title": "JUDO Connectivity-Modul",
-        "description": "Verbindung zum JUDO Connectivity-Modul im lokalen Netzwerk herstellen. Die Cloud-Felder sind optional: Wenn sie ausgefüllt sind, kommen Live-Durchfluss, Regenerationszähler und Notstromakku von myjudo.eu dazu.",
+        "description": "Verbindung zum JUDO Connectivity-Modul im lokalen Netzwerk herstellen. Die REST-Schnittstelle muss an der Anlage eingeschaltet sein. Die Cloud-Felder sind optional: Mit einem myjudo.eu-Konto zeigt die Integration zusätzlich Durchfluss, Zahl der Regenerationen, Status und Notstrombatterie.",
         "data": {
           "host": "IP-Adresse oder Hostname",
           "username": "Benutzername",
@@ -13,7 +14,7 @@
           "commissioning_date": "Inbetriebnahmedatum (optional)"
         },
         "data_description": {
-          "host": "Adresse des Connectivity-Moduls im Netzwerk, zum Beispiel 192.168.1.50.",
+          "host": "Adresse des Connectivity-Moduls im Netzwerk, zum Beispiel 192.168.1.50. Nur wenn das Modul ausschließlich über HTTPS antwortet, https:// davorsetzen.",
           "username": "API-Benutzer auf dem Connectivity-Modul (Werkseinstellung: admin).",
           "password": "Passwort dieses Benutzers auf dem Connectivity-Modul (Werkseinstellung: Connectivity).",
           "cloud_user": "Anmeldename bei myjudo.eu. Leer lassen, um nur die lokale Verbindung zu nutzen.",
@@ -23,7 +24,7 @@
       },
       "reconfigure": {
         "title": "Verbindung anpassen",
-        "description": "Passwortfelder bleiben leer: Leer lassen behält die gespeicherten Passwörter. Wird das myjudo.eu-Konto gelöscht, nutzt die Integration die Cloud nicht mehr.",
+        "description": "Gespeicherte Passwörter werden nicht angezeigt. Leer lassen, um sie zu behalten. Um die Cloud nicht mehr zu nutzen, das Feld mit dem myjudo.eu-Konto leeren.",
         "data": {
           "host": "IP-Adresse oder Hostname",
           "username": "Benutzername",
@@ -32,11 +33,11 @@
           "cloud_password": "myjudo.eu Passwort (optional)"
         },
         "data_description": {
-          "host": "Adresse des Connectivity-Moduls im Netzwerk, zum Beispiel 192.168.1.50.",
+          "host": "Adresse des Connectivity-Moduls im Netzwerk, zum Beispiel 192.168.1.50. Nur wenn das Modul ausschließlich über HTTPS antwortet, https:// davorsetzen.",
           "username": "API-Benutzer auf dem Connectivity-Modul (Werkseinstellung: admin).",
           "password": "Leer lassen, um das gespeicherte Passwort zu behalten.",
           "cloud_user": "Anmeldename bei myjudo.eu. Leer lassen, um nur die lokale Verbindung zu nutzen.",
-          "cloud_password": "Leer lassen, um das gespeicherte myjudo.eu-Passwort zu behalten."
+          "cloud_password": "Leer lassen, um das gespeicherte myjudo.eu-Passwort zu behalten. Ein anderes Konto braucht sein eigenes."
         }
       },
       "reauth_confirm": {
@@ -53,18 +54,22 @@
       }
     },
     "error": {
-      "cannot_connect": "Verbindung fehlgeschlagen",
-      "invalid_auth": "Anmeldung fehlgeschlagen",
-      "cloud_cannot_connect": "myjudo.eu nicht erreichbar",
+      "cannot_connect": "Das Modul hat keine brauchbare Antwort gegeben: {error}",
+      "invalid_auth": "Das Connectivity-Modul hat Benutzername oder Passwort abgelehnt.",
+      "cloud_cannot_connect": "Keine brauchbare Antwort von myjudo.eu: {error}",
       "cloud_invalid_auth": "myjudo.eu hat die Anmeldedaten abgelehnt",
       "cloud_password_required": "Bitte das myjudo.eu-Passwort zu diesem Konto eingeben",
-      "unsupported_device": "Dieses JUDO-Gerät ist nicht als Enthärter bekannt. Es wurde nicht eingerichtet, weil die Befehle für Enthärter bei anderen Geräten das Ventil schließen können."
+      "unsupported_device": "Die Anlage meldet den Typ {type}, der nicht als Enthärter bekannt ist. Sie wurde nicht eingerichtet, weil die Befehle für Enthärter bei anderen Geräten das Ventil schließen können.",
+      "invalid_host": "Das ist keine Adresse.",
+      "cloud_user_required": "Bitte das myjudo.eu-Konto zu diesem Passwort eingeben oder das Passwort löschen",
+      "date_in_future": "Dieses Datum liegt in der Zukunft",
+      "wrong_device": "Unter dieser Adresse antwortet eine andere JUDO-Anlage. Hat die eingerichtete Anlage eine neue Adresse, bitte diese über „Neu konfigurieren“ eintragen. Soll auch die hier gefundene Anlage genutzt werden, sie als neues Gerät hinzufügen."
     },
     "abort": {
       "already_configured": "Dieses Gerät ist bereits konfiguriert.",
+      "address_updated": "Diese Anlage war schon eingerichtet, wurde unter ihrer alten Adresse aber nicht gefunden. Sie nutzt jetzt die eingegebene Adresse samt Benutzername und Passwort.",
       "reconfigure_successful": "Konfiguration erfolgreich aktualisiert — die Integration wird neu geladen.",
-      "reauth_successful": "Erneute Anmeldung erfolgreich.",
-      "wrong_device": "Unter dieser Adresse antwortet eine andere JUDO-Anlage. Bitte als neues Gerät hinzufügen."
+      "reauth_successful": "Erneute Anmeldung erfolgreich."
     }
   },
   "options": {
@@ -78,6 +83,9 @@
           "commissioning_date": "Der Tag, an dem die Anlage eingebaut wurde. Das Datum aus dem Gerät ist nicht verlässlich; mit dieser Angabe zeigt die Integration das richtige Datum und zählt die Tage in Betrieb."
         }
       }
+    },
+    "error": {
+      "date_in_future": "Dieses Datum liegt in der Zukunft"
     }
   },
   "entity": {
@@ -86,7 +94,7 @@
         "name": "Wunschwasserhärte"
       },
       "salt_storage_mass": {
-        "name": "Salzbehälter-Kapazität"
+        "name": "Salzvorrat"
       },
       "salt_range": {
         "name": "Salzreichweite"
@@ -125,7 +133,7 @@
         "name": "Regenerationen"
       },
       "battery_backup": {
-        "name": "Notstrommodul"
+        "name": "Notstrombatterie"
       },
       "days_until_maintenance": {
         "name": "Tage bis Wartung"
@@ -135,8 +143,9 @@
         "state": {
           "normal": "Normal",
           "regenerating": "Regeneration",
-          "valve_locked": "Ventil gesperrt",
-          "leakage_protection": "Leckageschutz"
+          "vacation": "Urlaubsmodus",
+          "valve_locked": "Wasser abgesperrt",
+          "leakage_alarm": "Leckagealarm"
         }
       }
     },
@@ -150,22 +159,17 @@
         "name": "Regeneration starten"
       },
       "leakage_close": {
-        "name": "Leckageschutz aktivieren"
+        "name": "Wasser absperren"
       },
       "leakage_open": {
-        "name": "Leckageschutz deaktivieren"
-      }
-    },
-    "switch": {
-      "vacation_mode": {
-        "name": "Urlaubsmodus"
+        "name": "Wasser freigeben"
+      },
+      "vacation_start": {
+        "name": "Urlaubsmodus starten"
       }
     }
   },
   "exceptions": {
-    "write_failed": {
-      "message": "Schreiben auf das Modul fehlgeschlagen: {error}"
-    },
     "invalid_auth": {
       "message": "Das Connectivity-Modul hat Benutzername oder Passwort abgelehnt."
     },
@@ -173,13 +177,56 @@
       "message": "Lesen vom Connectivity-Modul fehlgeschlagen: {error}"
     },
     "unsupported_device": {
-      "message": "Das Gerät an dieser Adresse meldet den Typ {code} ({name}), der nicht als Enthärter bekannt ist. Es wird nicht abgefragt, weil die Befehle für Enthärter bei anderen Geräten das Ventil schließen können."
+      "message": "Das Gerät an dieser Adresse meldet den Typ {type}, der nicht als Enthärter bekannt ist. Es wird weder weiter gelesen noch gesteuert, weil die Befehle für Enthärter bei anderen Geräten das Ventil schließen können."
+    },
+    "action_failed": {
+      "message": "Die Anlage hat den Befehl nicht ausgeführt: {error}"
+    },
+    "action_not_sent": {
+      "message": "Der Befehl wurde nicht gesendet, weil das Modul nicht gemeldet hat, zu welcher Anlage es gehört: {error}"
+    },
+    "action_unconfirmed": {
+      "message": "Das Modul hat den Befehl nicht bestätigt: {error}. Bitte an der Anlage prüfen, ob er ausgeführt wurde."
+    },
+    "action_pending": {
+      "message": "Der Befehl wartet noch darauf, gesendet zu werden; er wird nicht zweimal geschickt."
+    },
+    "wrong_device": {
+      "message": "Unter {host} antwortet eine andere JUDO-Anlage. Sie wird weder gelesen noch gesteuert."
+    },
+    "cloud_invalid_auth": {
+      "message": "myjudo.eu hat das Konto oder sein Passwort abgelehnt."
+    },
+    "cloud_failed": {
+      "message": "Lesen von myjudo.eu fehlgeschlagen: {error}"
+    },
+    "unsupported_command": {
+      "message": "Diese Anlage ({name}) kennt diesen Befehl nicht."
     }
   },
   "issues": {
     "cloud_auth_failed": {
       "title": "myjudo.eu hat die Cloud-Anmeldedaten abgelehnt",
-      "description": "Das für {title} eingerichtete Cloud-Konto wurde von myjudo.eu abgelehnt. Die Live-Werte aus der Cloud bleiben nicht verfügbar, bis funktionierende Anmeldedaten eingetragen sind: Integration öffnen und „Neu konfigurieren“ wählen."
+      "description": "myjudo.eu lehnt das für {title} eingerichtete Cloud-Konto wiederholt ab. Die Werte aus der Cloud fehlen, bis das Konto wieder angenommen wird; gefragt wird einmal am Tag. Wurde das Passwort geändert, die Integration öffnen und „Neu konfigurieren“ wählen."
+    },
+    "wrong_device": {
+      "title": "Für {title} antwortet eine andere JUDO-Anlage",
+      "description": "Die Anlage unter {host} hat eine andere Gerätenummer als {title}. Ihre Werte werden nicht gezeigt, und sie bekommt keine Befehle. Integration öffnen, „Neu konfigurieren“ wählen und die Adresse des richtigen Moduls eintragen. Wurde die Anlage ausgetauscht, bitte als neues Gerät hinzufügen."
+    },
+    "unsupported_device": {
+      "title": "Für {title} antwortet kein Enthärter",
+      "description": "Das Gerät unter der Adresse von {title} meldet den Typ {type}, der nicht als Enthärter bekannt ist. Es wird nicht gelesen und bekommt keine Befehle. Ist es die richtige Anlage, bitte den Typ melden; sonst die Integration öffnen, „Neu konfigurieren“ wählen und die Adresse des richtigen Moduls eintragen."
+    },
+    "removed_entity": {
+      "title": "Eine entfernte JUDO-Entität wird noch verwendet",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Eine entfernte JUDO-Entität wird noch verwendet",
+            "description": "Die Entität `{entity_id}` gibt es nicht mehr, sie wird aber noch verwendet von:\n\n{used_by}\n\nSie ist durch ein Update entfallen (siehe Versionshinweise) oder weil das myjudo.eu-Konto oder das Inbetriebnahmedatum entfernt wurde. Bitte dort entfernen oder ersetzen und diese Meldung danach bestätigen."
+          }
+        }
+      }
     }
   }
 }

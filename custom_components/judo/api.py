@@ -2,44 +2,60 @@
 
 import asyncio
 import base64
-from collections.abc import Callable
-from datetime import UTC, datetime
+from contextlib import suppress
+from dataclasses import dataclass, field
+from ipaddress import IPv6Address
+import itertools
+import json
 import logging
+import re
 import time
+from typing import Any
 
 import aiohttp
+from yarl import URL
 
 from .const import (
-    DEVICE_TYPES,
+    CMD_VACATION_START,
+    CMD_VALVE_CLOSE,
+    CMD_VALVE_OPEN,
     MIN_API_GAP,
-    REG_DEVICE_NUMBER,
-    REG_DEVICE_TYPE,
-    REG_INSTALLATION_DATE,
-    REG_LEAKAGE_CLOSE,
-    REG_LEAKAGE_OPEN,
-    REG_OPERATING_HOURS,
-    REG_REGENERATION_START,
-    REG_SALT_LEVEL,
-    REG_SALT_WARNING_DAYS,
-    REG_SERVICE_CONTACT,
-    REG_SOFT_WATER,
-    REG_SW_VERSION,
-    REG_TARGET_HARDNESS,
-    REG_TOTAL_WATER,
-    REG_VACATION_MODE_OFF,
-    REG_VACATION_MODE_ON,
     REQUEST_TIMEOUT,
 )
+from .models import SAFE, Family
+from .registers import DEVICE_NUMBER, DEVICE_TYPE, Register
 
 _LOGGER = logging.getLogger(__name__)
 
+# Closing the valve is tried this often before the user is told that it failed.
+ATTEMPTS = 3
+# Commands that are repeated, and the later commands that make a repeat wrong:
+# after "close" and "open" the water must not go off again. A close is given up
+# for nothing else, also not for a vacation mode that leaves the water on.
+ENDED_BY = {
+    CMD_VALVE_CLOSE: {CMD_VALVE_OPEN},
+    CMD_VALVE_OPEN: {CMD_VALVE_CLOSE, CMD_VACATION_START},
+    CMD_VACATION_START: {CMD_VALVE_CLOSE, CMD_VALVE_OPEN},
+}
+# The module asks for 2 seconds (Retry-After); nothing it sends may stop us for long.
+MAX_RETRY_AFTER = 60.0
+# What a failing read returns instead of the device type and number.
+NO_TYPE = (0, 0xFF)
+NO_NUMBER = (0, 0xFFFFFFFF)
+# An answer is a few hundred bytes.
+MAX_ANSWER = 64 * 1024
+# How much of an answer goes into an error text.
+_SHOWN = 40
+
+_HEX = re.compile(r"(?:[0-9A-Fa-f]{2})*")
+
 
 class JudoApiError(Exception):
-    """Raised when the API reports an error."""
+    """A request to the module failed."""
 
 
 class JudoApiAuthError(JudoApiError):
-    """Authentication failed (HTTP 401)."""
+    """The module rejected the username or password (HTTP 401)."""
 
 
 class JudoApiConnectionError(JudoApiError):
@@ -50,77 +66,78 @@ class JudoApiEmptyError(JudoApiError):
     """The module answered without data (unsupported register or rate limit)."""
 
 
-_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+class JudoApiUnsupportedError(JudoApiError):
+    """The unit does not know the command (HTTP 400)."""
 
 
-def le_int(hexstr: str) -> int:
-    """Parse one or more contiguous hex bytes as a little-endian unsigned integer."""
-    if not hexstr or len(hexstr) % 2 or not set(hexstr) <= _HEX_DIGITS:
-        raise ValueError("expected complete hex bytes without whitespace")
-    return int.from_bytes(bytes.fromhex(hexstr), "little")
+class JudoApiRefusedError(JudoApiError):
+    """The unit answered with an error code instead of data."""
 
 
-def _device_type(data: str) -> tuple[int, str]:
-    code = int(data, 16)
-    return code, DEVICE_TYPES.get(code, f"Unknown (0x{code:02X})")
+class JudoApiBusyError(JudoApiError):
+    """The unit had no time for the request (HTTP 429 or 503)."""
 
 
-def _software_version(data: str) -> str:
-    # Format on i-soft K (verified against the device display "4.01"):
-    #   byte 2 = major, byte 1 = minor (zero-padded), byte 0 = build/patch
-    if len(data) >= 6:
-        return f"{int(data[4:6], 16)}.{int(data[2:4], 16):02d}"
-    return data
+def module_url(address: str) -> URL:
+    """The root URL of a module; ValueError if the address cannot be used.
 
-
-def _installation_date(data: str) -> datetime | None:
-    """Big-endian timestamp; None when empty or implausible."""
-    if not data:
-        return None
-    ts = int(data, 16)
-    if not 946684800 <= ts <= time.time() + 86400:
-        _LOGGER.debug("implausible installation date %s, ignored", ts)
-        return None
-    return datetime.fromtimestamp(ts, UTC)
-
-
-def _salt(data: str) -> dict[str, int]:
-    """Register 5600, 4 bytes little-endian.
-
-    bytes 0-1 = configured storage mass in grams (the container size the user
-                sets when refilling, typically 25000 = 25 kg), not the
-                current consumption
-    bytes 2-3 = remaining range in days (estimated by the device)
+    The module speaks plain HTTP. An i-soft Pro with a newer firmware is
+    reported to answer only on HTTPS: only an explicit https:// means that.
     """
-    if len(data) < 8:
-        raise ValueError("salt register too short")
-    return {"storage_mass_g": le_int(data[0:4]), "range_days": le_int(data[4:8])}
+    text = address.strip()
+    with suppress(ValueError):
+        text = f"[{IPv6Address(text)}]"
+    url = URL(text if "://" in text else f"http://{text}")
+    if url.scheme not in ("http", "https") or not url.host or " " in url.host:
+        raise ValueError(f"not an address: {address!r}")
+    return url.origin()
 
 
-def _operating_time(data: str) -> dict[str, int]:
-    """Layout: byte0 = minutes, byte1 = hours, bytes 2-3 = days little-endian."""
-    if len(data) < 8:
-        raise ValueError("operating time register too short")
-    return {
-        "minutes": int(data[0:2], 16),
-        "hours": int(data[2:4], 16),
-        "days": le_int(data[4:8]),
-    }
+def clean_address(address: str) -> str:
+    """The address as it is stored: host and port, with the scheme only for HTTPS."""
+    return str(module_url(address)).removeprefix("http://")
 
 
-def _service_contact(data: str) -> str | None:
-    # Unset slots are filled with 0xFF or 0x00. Strip the padding before
-    # decoding ("replace" would turn 0xFF into U+FFFD); all padding is None.
-    raw = bytes.fromhex(data).rstrip(b"\x00\xff ")
-    return raw.decode("ascii", errors="replace") or None
+async def read_json(resp: aiohttp.ClientResponse, limit: int) -> Any:
+    """Decode a JSON answer of at most limit bytes; ValueError if it is none."""
+    body = bytearray()
+    async for chunk in resp.content.iter_chunked(8192):
+        body += chunk
+        if len(body) > limit:
+            raise ValueError("the answer is too long")
+    try:
+        # Everything that is used is ASCII: other bytes need not be valid.
+        return json.loads(body.decode("utf-8-sig", errors="replace"))
+    except (ValueError, RecursionError):
+        raise ValueError("the answer is not JSON") from None
 
 
-def _first_byte(data: str) -> int:
-    return int(data[:2], 16)
+def _error_code(data: bytes) -> int | None:
+    """The code of an error frame: FF and two bytes; 5 means formally correct."""
+    if len(data) == 3 and data[0] == 0xFF:
+        code = int.from_bytes(data[1:], "big")
+        return code if code < 5 else None
+    return None
+
+
+def _retry_after(resp: aiohttp.ClientResponse) -> float:
+    try:
+        seconds = float(resp.headers.get("Retry-After", 0))
+    except ValueError:
+        return 0
+    return min(seconds, MAX_RETRY_AFTER)
+
+
+@dataclass(eq=False, slots=True)
+class _Ticket:
+    """A request that waits for its turn."""
+
+    order: tuple[bool, int]  # urgent requests first, then as they came
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class Throttle:
-    """Serializes the requests to one module and keeps its rate-limit gap.
+    """One request at a time to a module, with its rate-limit gap in between.
 
     Every client that talks to the same module must share one Throttle
     (see coordinator.async_get_api), or their requests would interleave.
@@ -128,160 +145,188 @@ class Throttle:
 
     def __init__(self) -> None:
         """Initialize the throttle."""
-        self.lock = asyncio.Lock()
-        self.last_call = 0.0
+        self._numbers = itertools.count()
+        self._waiting: list[_Ticket] = []
+        self._busy = False
+        self._free_at = 0.0  # monotonic seconds
+
+    async def acquire(self, *, urgent: bool) -> None:
+        """Wait for the turn of one request; release must follow."""
+        ticket = _Ticket((not urgent, next(self._numbers)))
+        self._waiting.append(ticket)
+        try:
+            while True:
+                ready = not self._busy and self._first() is ticket
+                wait = self._free_at - time.monotonic()
+                if ready and wait <= 0:
+                    self._busy = True
+                    return
+                ticket.wake.clear()
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(wait if ready else None):
+                        await ticket.wake.wait()
+        finally:
+            self._waiting.remove(ticket)
+            self._wake_first()
+
+    def release(self, pause: float) -> None:
+        """End the turn; the next request starts after pause seconds."""
+        self._busy = False
+        self._free_at = time.monotonic() + pause
+        self._wake_first()
+
+    def _first(self) -> _Ticket | None:
+        return min(self._waiting, key=lambda ticket: ticket.order, default=None)
+
+    def _wake_first(self) -> None:
+        if (first := self._first()) is not None:
+            first.wake.set()
 
 
 class JudoApi:
     """Async client for the JUDO connectivity module.
 
-    Firmware V2023+ accepts only HTTP and only honors requests at least
-    ~10 seconds apart. Calls are serialized through the throttle.
+    The module honors only requests at least about 10 seconds apart; the
+    throttle serializes the calls and keeps that gap.
     """
 
     def __init__(
         self,
-        host: str,
+        address: str,
         username: str,
         password: str,
         session: aiohttp.ClientSession,
         throttle: Throttle,
     ) -> None:
         """Initialize the client."""
-        self._base_url = f"http://{host}/api/rest"
-        credentials = base64.b64encode(
-            f"{username}:{password}".encode("latin1")
-        ).decode()
-        self._headers = {"Authorization": f"Basic {credentials}"}
-        self._session = session
-        self._throttle = throttle
-
-    async def _request(
-        self, method: str, register: str, *, expect_data: bool = True
-    ) -> str:
-        """Send one request; return the data field ("" when there is none)."""
-        url = f"{self._base_url}/{register}"
-        throttle = self._throttle
-        async with throttle.lock:
-            wait = MIN_API_GAP - (time.monotonic() - throttle.last_call)
-            if wait > 0:
-                _LOGGER.debug("Throttle: waiting %.1fs before %s", wait, register)
-                await asyncio.sleep(wait)
-            try:
-                async with (
-                    asyncio.timeout(REQUEST_TIMEOUT),
-                    self._session.request(
-                        method, url, headers=self._headers, allow_redirects=False
-                    ) as resp,
-                ):
-                    if resp.status == 401:
-                        raise JudoApiAuthError("HTTP 401 Unauthorized")
-                    if resp.status != 200:
-                        raise JudoApiError(f"HTTP {resp.status} on {method} {register}")
-                    payload = await resp.json(content_type=None)
-            except TimeoutError as err:
-                raise JudoApiConnectionError(f"timeout on {method} {register}") from err
-            except aiohttp.ClientError as err:
-                raise JudoApiConnectionError(f"connection error: {err}") from err
-            except ValueError as err:
-                # JSONDecodeError and UnicodeDecodeError are ValueErrors.
-                raise JudoApiError(f"invalid response for {register}") from err
-            finally:
-                throttle.last_call = time.monotonic()
-        if not isinstance(payload, dict):
-            raise JudoApiError(f"unexpected answer for {register}")
-        data = payload.get("data")
-        if data is not None and not isinstance(data, str):
-            raise JudoApiError(f"unexpected data for {register}: {data!r}")
-        if expect_data and not data:
-            # Empty response usually means rate-limit hit or unsupported
-            # register on this model.
-            raise JudoApiEmptyError(f"empty response for {register} (rate-limit?)")
-        return data or ""
-
-    async def _read[T](
-        self, register: str, parse: Callable[[str], T], *, expect_data: bool = True
-    ) -> T:
-        """Read a register and parse it; a value that does not parse is an error."""
-        data = await self._request("GET", register, expect_data=expect_data)
+        self._root = module_url(address) / "api" / "rest"
+        credentials = f"{username}:{password}"
         try:
-            return parse(data)
+            raw = credentials.encode("latin-1")
+        except UnicodeEncodeError:
+            raw = credentials.encode()
+        self._headers = {"Authorization": f"Basic {base64.b64encode(raw).decode()}"}
+        self._session = session
+        self.throttle = throttle
+        # When each command was last given, as a running number (see ENDED_BY).
+        self._numbers = itertools.count(1)
+        self._given: dict[str, int] = {}
+
+    async def _send(self, method: str, command: str, *, urgent: bool) -> bytes:
+        """Send one request and return the data of the answer."""
+        await self.throttle.acquire(urgent=urgent)
+        pause = MIN_API_GAP
+        try:
+            async with (
+                asyncio.timeout(REQUEST_TIMEOUT),
+                self._session.request(
+                    method,
+                    self._root / command,
+                    headers=self._headers,
+                    allow_redirects=False,
+                ) as resp,
+            ):
+                if resp.status in (429, 503):
+                    pause = max(pause, _retry_after(resp))
+                _check_status(resp.status, command)
+                payload = await read_json(resp, MAX_ANSWER)
+        except TimeoutError as err:
+            raise JudoApiConnectionError(f"no answer to {command} in time") from err
+        except (aiohttp.ClientError, OSError) as err:
+            raise JudoApiConnectionError(
+                f"no connection for {command}: {err or type(err).__name__}"
+            ) from err
         except ValueError as err:
-            raise JudoApiError(f"unexpected value for {register}: {data!r}") from err
+            raise JudoApiError(f"{command}: {err}") from err
+        finally:
+            self.throttle.release(pause)
+        return _data(payload, command)
 
-    # --- read methods ---
+    async def read[T](
+        self, register: Register[T], family: Family, *, urgent: bool = False
+    ) -> T:
+        """Read a register; a unit that was busy is asked once more."""
+        command = register.command
+        try:
+            data = await self._send("GET", command, urgent=urgent)
+        except JudoApiBusyError as err:
+            _LOGGER.debug("%s, asking again", err)
+            data = await self._send("GET", command, urgent=urgent)
+        if not data:
+            raise JudoApiEmptyError(f"empty answer for {command}")
+        try:
+            return register.decode(data, family)
+        except ValueError as err:
+            raise JudoApiError(
+                f"unexpected value for {command}: {data.hex()[:_SHOWN]}"
+            ) from err
 
-    async def get_device_type(self) -> tuple[int, str]:
-        """Device type code and name."""
-        return await self._read(REG_DEVICE_TYPE, _device_type)
+    async def get_type(self, *, urgent: bool = False) -> int:
+        """The device type, to be known before any other command is sent."""
+        code = await self.read(DEVICE_TYPE, SAFE, urgent=urgent)
+        if code in NO_TYPE:
+            raise JudoApiError("the unit tells no device type")
+        return code
 
-    async def get_device_number(self) -> str:
-        """Device (serial) number, stored as 4 LE bytes, shown as decimal."""
-        return str(await self._read(REG_DEVICE_NUMBER, le_int))
+    async def get_number(self, *, urgent: bool = False) -> int:
+        """The number that identifies the unit (see Family.serial_number)."""
+        number = await self.read(DEVICE_NUMBER, SAFE, urgent=urgent)
+        if number in NO_NUMBER:
+            raise JudoApiError("the unit tells no device number")
+        return number
 
-    async def get_software_version(self) -> str:
-        """Software version of the control unit."""
-        return await self._read(REG_SW_VERSION, _software_version)
+    async def act(self, command: str) -> None:
+        """Let the unit do something.
 
-    async def get_installation_date(self) -> datetime | None:
-        """Return the installation date, or None if empty or implausible.
-
-        Timestamps are stored big-endian on the device (different from
-        counter values). The value does not reflect the actual installation
-        on all models.
+        The commands in ENDED_BY do no harm when they arrive twice: they go
+        before all waiting reads and are repeated until they work. Any other
+        command (a regeneration) is sent once, because it may have worked.
         """
-        return await self._read(
-            REG_INSTALLATION_DATE, _installation_date, expect_data=False
-        )
+        self._given[command] = number = next(self._numbers)
+        ended_by = ENDED_BY.get(command)
+        attempt = 1
+        while True:
+            try:
+                await self._send("POST", command, urgent=ended_by is not None)
+            except JudoApiUnsupportedError:
+                raise
+            except JudoApiError as err:
+                if (
+                    ended_by is None
+                    or attempt == ATTEMPTS
+                    or any(self._given.get(newer, 0) > number for newer in ended_by)
+                ):
+                    raise
+                _LOGGER.warning("%s, trying again", err)
+                attempt += 1
+            else:
+                return
 
-    async def get_target_hardness(self) -> int:
-        """Target water hardness in °dH (1 byte)."""
-        return await self._read(REG_TARGET_HARDNESS, _first_byte)
 
-    async def get_salt(self) -> dict[str, int]:
-        """Salt storage mass (g) and range (days)."""
-        return await self._read(REG_SALT_LEVEL, _salt)
+def _check_status(status: int, command: str) -> None:
+    """Raise the error that an HTTP status stands for."""
+    if status == 200:
+        return
+    message = f"HTTP {status} for {command}"
+    if status == 401:
+        raise JudoApiAuthError(message)
+    if status == 400:
+        raise JudoApiUnsupportedError(message)
+    if status in (429, 503):
+        raise JudoApiBusyError(message)
+    raise JudoApiError(message)
 
-    async def get_total_water_l(self) -> int:
-        """Total water counter in litres."""
-        # 4 LE bytes counting litres (not millilitres).
-        # Confirmed against OStrama/judo_rest_api's PARAMS_QBM_H (divider=1000)
-        # and cross-checked against the vendor app's m³ figure.
-        return await self._read(REG_TOTAL_WATER, le_int)
 
-    async def get_soft_water_l(self) -> int:
-        """Soft water counter in litres (same format as the total counter)."""
-        return await self._read(REG_SOFT_WATER, le_int)
-
-    async def get_operating_time(self) -> dict[str, int]:
-        """Operating time as minutes, hours and days."""
-        return await self._read(REG_OPERATING_HOURS, _operating_time)
-
-    async def get_salt_warning_days(self) -> int:
-        """Salt warning threshold in days."""
-        return await self._read(REG_SALT_WARNING_DAYS, _first_byte)
-
-    async def get_service_contact(self) -> str | None:
-        """Service contact stored on the device, if any."""
-        return await self._read(
-            REG_SERVICE_CONTACT, _service_contact, expect_data=False
-        )
-
-    # --- write methods ---
-
-    async def start_regeneration(self) -> None:
-        """Start a regeneration."""
-        await self._request("POST", REG_REGENERATION_START, expect_data=False)
-
-    async def close_leakage_valve(self) -> None:
-        """Close water valve = leakage protection ACTIVE."""
-        await self._request("POST", REG_LEAKAGE_CLOSE, expect_data=False)
-
-    async def open_leakage_valve(self) -> None:
-        """Open water valve = leakage protection INACTIVE (normal flow)."""
-        await self._request("POST", REG_LEAKAGE_OPEN, expect_data=False)
-
-    async def set_vacation_mode(self, enabled: bool) -> None:
-        """Switch vacation mode on or off."""
-        register = REG_VACATION_MODE_ON if enabled else REG_VACATION_MODE_OFF
-        await self._request("POST", register, expect_data=False)
+def _data(payload: Any, command: str) -> bytes:
+    """The data field as bytes; an error code in it is an error."""
+    if not isinstance(payload, dict):
+        raise JudoApiError(f"unexpected answer for {command}")
+    data = payload.get("data")
+    if data is None:
+        return b""
+    if not isinstance(data, str) or not _HEX.fullmatch(data):
+        raise JudoApiError(f"unexpected data for {command}: {str(data)[:_SHOWN]}")
+    raw = bytes.fromhex(data)
+    if (code := _error_code(raw)) is not None:
+        raise JudoApiRefusedError(f"the unit answered {command} with error {code}")
+    return raw

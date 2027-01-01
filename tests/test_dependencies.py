@@ -1,8 +1,12 @@
 """The integration must import on a clean Home Assistant install."""
 
 import ast
+from fnmatch import fnmatch
 import json
 from pathlib import Path
+import sys
+
+from custom_components.judo import const
 
 COMPONENT = Path(__file__).parent.parent / "custom_components" / "judo"
 
@@ -44,22 +48,39 @@ def test_no_async_timeout() -> None:
     assert "async_timeout" not in _imported_modules()
 
 
+def test_modules_are_found_by_the_name_they_give_themselves() -> None:
+    """JUDO's manual: "connectivity-" and the last five digits of the serial number.
+
+    Home Assistant compares in lower case.
+    """
+    manifest = json.loads((COMPONENT / "manifest.json").read_text(encoding="utf-8"))
+    (matcher,) = manifest["dhcp"]
+    assert set(matcher) == {"hostname"}
+    assert fnmatch("connectivity-12345", matcher["hostname"])
+    assert not fnmatch("connectivity", matcher["hostname"])
+
+
+def test_the_numbers_the_readme_promises() -> None:
+    """Gap, interval, the most a counter can gain, and the factory settings."""
+    readme = (COMPONENT.parent.parent / "README.md").read_text(encoding="utf-8")
+    for number, text in {
+        const.MIN_API_GAP: "**{:.0f} s apart**",
+        const.DEFAULT_SCAN_INTERVAL / 60: "**Every {:.0f} minutes**",
+        const.MAX_WATER_L_PER_S * 3.6: "({:.0f} m³/h for water",
+        const.DEFAULT_USERNAME: "| `{}` | API user",
+        const.DEFAULT_PASSWORD: "| `{}` | Default password",
+    }.items():
+        assert text.format(number) in readme
+
+
 def test_only_modules_home_assistant_ships() -> None:
     """The manifest has no requirements, so only Home Assistant's own packages are used."""
     manifest = json.loads((COMPONENT / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["requirements"] == []
-    assert _imported_modules() <= {
+    # yarl comes with aiohttp.
+    assert _imported_modules() - set(sys.stdlib_module_names) == {
         "aiohttp",
-        "asyncio",
-        "base64",
-        "collections",
-        "dataclasses",
-        "datetime",
-        "decimal",
-        "hashlib",
         "homeassistant",
-        "logging",
-        "time",
-        "typing",
         "voluptuous",
+        "yarl",
     }

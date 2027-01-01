@@ -1,6 +1,7 @@
 {
   "entity": {
     "sensor": {
+      "target_hardness": { "default": "mdi:water-check" },
       "salt_range": { "default": "mdi:calendar-clock" },
       "salt_warning_threshold": { "default": "mdi:bell-alert" },
       "service_contact": { "default": "mdi:phone" },
@@ -13,17 +14,16 @@
         "state": {
           "regenerating": "mdi:autorenew",
           "valve_locked": "mdi:water-off",
-          "leakage_protection": "mdi:shield-alert"
+          "vacation": "mdi:beach",
+          "leakage_alarm": "mdi:water-alert"
         }
       }
     },
     "button": {
       "regeneration": { "default": "mdi:autorenew" },
       "leakage_close": { "default": "mdi:water-off" },
-      "leakage_open": { "default": "mdi:water-check" }
-    },
-    "switch": {
-      "vacation_mode": { "default": "mdi:beach" }
+      "leakage_open": { "default": "mdi:water-check" },
+      "vacation_start": { "default": "mdi:beach" }
     }
   }
 }

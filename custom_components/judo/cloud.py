@@ -1,17 +1,17 @@
 """Cloud client for myjudo.eu.
 
-The local connectivity-module API exposes most of the device state, but a
-handful of values (live flow rate, regeneration counter, battery backup
-status, maintenance interval) are only surfaced through the JUDO cloud
-endpoint at https://www.myjudo.eu. Cloud access is optional and disabled
-unless the user supplies their myjudo.eu account credentials.
+The local API of the connectivity module does not tell everything: live flow,
+regeneration counter, emergency battery, maintenance and the state of the valve
+are only shown by JUDO's cloud. It is optional and used only with the user's
+myjudo.eu account.
 
-Wire protocol reverse-engineered from
-github.com/danielegger1/Judo-i-soft-save-plus-appdaemon (appdaemon script
-for i-soft SAFE+).
+The protocol was first described by github.com/danielegger1/
+Judo-i-soft-save-plus-appdaemon; what the values mean follows JUDO's own web app.
 """
 
 import asyncio
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 import hashlib
 import logging
 import time
@@ -19,10 +19,18 @@ from typing import Any
 
 import aiohttp
 
-from .api import le_int
+from .api import read_json
 from .const import CLOUD_BASE_URL, CLOUD_RELOGIN_BACKOFF_S, REQUEST_TIMEOUT
+from .models import ISOFT, SAFE, SOFTENERS, SOFTWELL, Family, Model
 
 _LOGGER = logging.getLogger(__name__)
+
+# The answer grows with the units of the account; one takes about 4 KB.
+MAX_ANSWER = 1024 * 1024
+# JUDO's app warns that the values are not current above this (register "df").
+MAX_AGE = 10
+# Registers that hold a table of 32 bytes, sent as "<n>:<hex>".
+TABLE_SIZE = 32
 
 
 class JudoCloudError(Exception):
@@ -31,6 +39,24 @@ class JudoCloudError(Exception):
 
 class JudoCloudAuthError(JudoCloudError):
     """myjudo.eu rejected the credentials."""
+
+
+class JudoCloudOutdatedError(JudoCloudError):
+    """The account has the unit, but the unit has stopped sending values."""
+
+
+@dataclass(frozen=True, slots=True)
+class CloudState:
+    """What the cloud knows about the unit; None: not told for this model."""
+
+    live_flow_l_per_h: int | None = None
+    input_hardness_dh: int | None = None
+    regeneration_count: int | None = None
+    battery_percent: int | None = None
+    days_until_maintenance: int | None = None
+    status: str | None = None
+    # The bytes that status and battery are derived from, for diagnostics only.
+    raw: dict[str, str] = field(default_factory=dict)
 
 
 # Fixed parts of the query are written out exactly as the backend expects
@@ -79,21 +105,22 @@ class JudoCloud:
         try:
             async with (
                 asyncio.timeout(REQUEST_TIMEOUT),
-                self._session.get(url, params=params) as resp,
+                # A redirect would take the account along to another server.
+                self._session.get(url, params=params, allow_redirects=False) as resp,
             ):
                 if resp.status != 200:
                     raise JudoCloudError(f"{what}: HTTP {resp.status}")
-                return await resp.json(content_type=None)
+                return await read_json(resp, MAX_ANSWER)
         # "from None": a chained aiohttp error may carry the URL with the
         # password hash or token into a traceback.
         except TimeoutError:
             raise JudoCloudError(f"{what}: timed out") from None
-        except aiohttp.ClientError as err:
+        except (aiohttp.ClientError, OSError) as err:
             raise JudoCloudError(
                 f"{what}: connection error ({type(err).__name__})"
             ) from None
-        except ValueError:
-            raise JudoCloudError(f"{what}: answer is not JSON") from None
+        except ValueError as err:
+            raise JudoCloudError(f"{what}: {err}") from None
 
     async def _login(self) -> str:
         payload = await self._get(
@@ -111,8 +138,11 @@ class JudoCloud:
         self._token = token
         return token
 
-    async def get_state(self) -> dict[str, Any]:
-        """Fetch the cloud device-data payload and return the parsed values."""
+    async def get_state(self, number: int | None, model: Model | None) -> CloudState:
+        """The values of one unit: the one with the device number, if known.
+
+        model is what the unit itself reports; without it the cloud's type counts.
+        """
         async with self._lock:
             fresh = self._token is None
             token = await self._login() if self._token is None else self._token
@@ -143,114 +173,188 @@ class JudoCloud:
                 raise JudoCloudError(f"unexpected cloud response (status {status!r})")
 
             self._relogin_at = None
-            return _parse_state(payload)
+            return parse_state(payload, number, model)
 
 
 def _is_rejection(payload: dict[str, Any]) -> bool:
-    """Whether a login answer rejects the credentials (status=error / "login failed")."""
-    return (
-        payload.get("status") == "error"
-        and "login failed" in str(payload.get("data", "")).lower()
+    """Whether a login answer rejects the credentials."""
+    text = str(payload.get("data", "")).lower()
+    return payload.get("status") == "error" and (
+        "login failed" in text or "login fehlgeschlagen" in text
     )
 
 
-# --- parser -----------------------------------------------------------------
+# --- reading the answer -------------------------------------------------------
 
 
-def _le_slice(hexstr: str, start: int, end: int) -> int | None:
-    """The little-endian unsigned integer in hexstr[start:end]; None if not hex."""
+@dataclass(frozen=True, slots=True)
+class _Unit:
+    """One unit of the account: data[i] describes its module, data[i].data[j] itself."""
+
+    online: bool
+    model: Model | None
+    registers: dict[str, Any]
+
+    def register(self, index: int) -> str | None:
+        """The data of a register; None if it is missing or no text."""
+        entry = self.registers.get(str(index))
+        data = entry.get("data") if isinstance(entry, dict) else None
+        return data if isinstance(data, str) else None
+
+    def raw(self, index: int) -> bytes:
+        """The bytes of a register; none if it is missing or no hex."""
+        try:
+            return bytes.fromhex(self.register(index) or "")
+        except ValueError:
+            return b""
+
+    def table(self, index: int) -> bytes | None:
+        """One of the registers 790 to 792; None unless it is complete."""
+        try:
+            table = bytes.fromhex((self.register(index) or "").rpartition(":")[2])
+        except ValueError:
+            return None
+        return table if len(table) == TABLE_SIZE else None
+
+    @property
+    def outdated(self) -> bool:
+        """Whether the unit has stopped sending; the cloud repeats the last values."""
+        try:
+            age = int(str(self.registers.get("df")))
+        except ValueError:
+            age = 0
+        tables = [self.register(index) for index in (790, 791, 792)]
+        cut = any(table is not None and len(table) < 4 for table in tables)
+        return not self.online or age > MAX_AGE or cut
+
+
+def _dicts(value: Any) -> Iterator[dict[str, Any]]:
+    """The dicts in a list; nothing if it is none."""
+    if isinstance(value, list):
+        yield from (item for item in value if isinstance(item, dict))
+
+
+def _model(code: Any) -> Model | None:
+    """The model of a type code such as "0x42"."""
     try:
-        return le_int(hexstr[start:end])
+        return SOFTENERS.get(int(str(code), 16))
     except ValueError:
         return None
 
 
-def _index_data(payload: dict[str, Any], index: int) -> str | None:
-    """Walk the deeply nested cloud payload to extract one register's hex."""
-    try:
-        data = payload["data"][0]["data"][0]["data"][str(index)]["data"]
-    except (KeyError, IndexError, TypeError):
-        return None
-    if not isinstance(data, str) or not data:
-        return None
-    return data
+def _units(payload: dict[str, Any]) -> list[_Unit]:
+    return [
+        _Unit(
+            str(module.get("status")).lower() != "offline",
+            _model(device.get("dt")),
+            device["data"] if isinstance(device.get("data"), dict) else {},
+        )
+        for module in _dicts(payload.get("data"))
+        for device in _dicts(module.get("data"))
+    ]
 
 
-def _parse_state(payload: dict[str, Any]) -> dict[str, Any]:
-    """Map the cloud payload onto a flat dict of values used by entities.
+def _find(units: list[_Unit], number: int | None, model: Model | None) -> _Unit:
+    """The unit of this entry; an error rather than the values of another one."""
+    if number is not None:
+        # The number of an i-soft Pro may be stored either way round.
+        ours = number.to_bytes(4, "little")
+        named = [unit for unit in units if unit.raw(3) in (ours, ours[::-1])]
+        if named:
+            # After its module was replaced the account may hold the unit twice.
+            return min(named, key=lambda unit: unit.outdated)
+    candidates = [
+        unit
+        for unit in units
+        if model is not None
+        and unit.model == model
+        # A unit that tells a different number is another one. What an i-soft Pro
+        # tells there is not known.
+        and (number is None or not unit.raw(3) or model.family.big_endian)
+    ]
+    if len(candidates) != 1:
+        raise JudoCloudError("this unit is not in the account, or cannot be told apart")
+    return candidates[0]
 
-    Index map verified against danielegger1's appdaemon code (i-soft SAFE+):
-        7  : days_until_maintenance (uint16 LE, value is hours -> /24)
-        93 : [6:8] battery_backup_percent (uint8)
-        790: [34:38] live_flow_l_per_h (uint16 LE)
-             [54:56] input_hardness_dh (uint8)
-        791: [2:4]   regeneration_active (uint8)
-             [62:66] regeneration_count (uint16 LE)
-        792: [2:4]   water_lock (uint8)
-             [38:40] holiday_mode (uint8)
+
+def parse_state(
+    payload: dict[str, Any], number: int | None, model: Model | None
+) -> CloudState:
+    """The values of a device-data answer, as JUDO's app reads them.
+
+    7    maintenance: 2 bytes little-endian, hours
+    93   emergency battery: byte 3, percent
+    790  byte 1 bit 1: battery fitted; bytes 16-17: flow in l/h; byte 26: raw
+         water hardness in °dH
+    791  byte 0 bit 0: regenerating; bytes 30-31: regenerations
+    792  valve and vacation mode, see _status
+
+    The i-soft Pro has a layout of its own, of which only the number of
+    regenerations and the battery are used here: byte 0 of 232, percent. 93 has the
+    same bytes from the last battery test.
     """
-    result: dict[str, Any] = {}
-
-    # Maintenance interval
-    h = _index_data(payload, 7)
-    if h is not None:
-        hours = _le_slice(h, 0, 4)
-        if hours is not None:
-            result["days_until_maintenance"] = int(hours / 24)
-
-    # Battery backup
-    h = _index_data(payload, 93)
-    if h is not None and len(h) >= 8:
-        result["battery_backup_percent"] = _le_slice(h, 6, 8)
-
-    # Live readings
-    h = _index_data(payload, 790)
-    if h is not None and len(h) >= 56:
-        result["live_flow_l_per_h"] = _le_slice(h, 34, 38)
-        ih = _le_slice(h, 54, 56)
-        if ih is not None:
-            result["input_hardness_dh"] = ih
-
-    # Regeneration
-    h = _index_data(payload, 791)
-    if h is not None and len(h) >= 66:
-        result["regeneration_count"] = _le_slice(h, 62, 66)
-        active = _le_slice(h, 2, 4)
-        if active is not None:
-            result["regeneration_active"] = bool(active & 0x0F)
-
-    # Operating mode
-    h = _index_data(payload, 792)
-    if h is not None and len(h) >= 40:
-        result["index_792_hex"] = h
-        wl = _le_slice(h, 2, 4)
-        if wl is not None:
-            result["water_lock_raw"] = wl
-            result["water_lock_active"] = wl > 0
-        hm = _le_slice(h, 38, 40)
-        if hm is not None:
-            result["holiday_mode_raw"] = hm
-
-    result["status_text"] = _status(result)
-    return result
+    unit = _find(_units(payload), number, model)
+    model = model or unit.model
+    if model is None:
+        raise JudoCloudError("the type of the unit is not known yet")
+    if unit.outdated:
+        raise JudoCloudOutdatedError("the unit has no connection to myjudo.eu")
+    family = model.family
+    t790, t791, t792 = unit.table(790), unit.table(791), unit.table(792)
+    raw = {
+        "93": unit.raw(93).hex(),
+        "790": t790[:2].hex() if t790 else "",
+        "791": t791[:1].hex() if t791 else "",
+        "792": t792[:19].hex() if t792 else "",
+    }
+    regenerations = int.from_bytes(t791[30:32], "little") if t791 else None
+    if family.big_endian:
+        batteries = [unit.raw(index) for index in (232, 93)]
+        return CloudState(
+            regeneration_count=regenerations,
+            battery_percent=next(
+                (data[0] for data in batteries if len(data) == 5 and any(data)), None
+            ),
+            raw=raw | {"232": batteries[0].hex()},
+        )
+    hours = unit.raw(7)
+    return CloudState(
+        live_flow_l_per_h=int.from_bytes(t790[16:18], "little") if t790 else None,
+        input_hardness_dh=t790[26] if t790 else None,
+        regeneration_count=regenerations,
+        battery_percent=_battery(unit.raw(93), t790) if family != SOFTWELL else None,
+        days_until_maintenance=(
+            int.from_bytes(hours[:2], "little") // 24 if len(hours) >= 2 else None
+        ),
+        status=_status(family, t791, t792),
+        raw=raw,
+    )
 
 
-def _status(values: dict[str, Any]) -> str | None:
-    """Return the status, or None when the readings do not establish one.
+def _battery(data: bytes, t790: bytes | None) -> int | None:
+    """Percent of the emergency battery; None if none is fitted (then all is 0)."""
+    fitted = t790 is not None and bool(t790[1] & 0x02)
+    return data[3] if fitted and len(data) >= 4 and any(data) else None
 
-    The byte at register 792 [38:40] encodes the active operating-mode on
-    i-soft K SAFE+: 0=off, 3=leakage protection / limited usage (mode 1),
-    5=mode 2, 9=valve fully locked. On older i-soft SAFE+ models the same
-    byte was labelled "vacation mode" — empirically on i-soft K SAFE+ it
-    also reflects leakage protection, so we use a generic label.
+
+def _status(family: Family, t791: bytes | None, t792: bytes | None) -> str | None:
+    """The state of the unit, one of const.STATUS_OPTIONS; None if it is not told.
+
+    792 byte 0: 0x80 valve closed, on units without a valve the leakage alarm;
+    0x01 vacation mode running. Byte 18 is the variant of it that is set, whether
+    it runs or not; 0x08 is the one that closes the valve.
     """
-    if values.get("regeneration_active"):
-        return "regenerating"
-    mode_raw = values.get("holiday_mode_raw")
-    if mode_raw == 9 or values.get("water_lock_active"):
-        return "valve_locked"
-    if mode_raw in (3, 5):
-        return "leakage_protection"
-    if values.get("water_lock_raw") == 0 and mode_raw == 0:
-        return "normal"
-    return None
+    regenerating = None if t791 is None else bool(t791[0] & 0x01)
+    if family in (SAFE, ISOFT):
+        if t792 is None:
+            return "regenerating" if regenerating else None
+        if t792[0] & 0x80:
+            return "valve_locked" if family == SAFE else "leakage_alarm"
+        vacation = family == SAFE and bool(t792[0] & 0x01)
+        if vacation and t792[18] & 0x08:
+            return "valve_locked"
+        if vacation and not regenerating:
+            return "vacation"
+    elif regenerating is None:
+        return None
+    return "regenerating" if regenerating else "normal"

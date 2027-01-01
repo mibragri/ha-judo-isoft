@@ -5,6 +5,8 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
 testpaths = ["tests"]
+# Comes with the test package of Home Assistant; its fixtures are not used here.
+addopts = "-p no:respx"
 
 [tool.coverage.run]
 branch = true

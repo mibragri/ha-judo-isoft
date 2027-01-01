@@ -4,3 +4,10 @@ updates:
     directory: /
     schedule:
       interval: monthly
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    ignore:
+      # Pinned to the oldest supported Home Assistant in requirements_test_min.txt.
+      - dependency-name: pytest-homeassistant-custom-component

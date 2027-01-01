@@ -1,56 +1,61 @@
 """Button entities (stateless actions)."""
 
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import entity_registry as er
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .api import JudoApi
-from .const import DOMAIN
-from .coordinator import JudoConfigEntry, JudoCoordinator
-from .entity import JudoEntity
+from .const import (
+    CMD_REGENERATION_START,
+    CMD_VACATION_START,
+    CMD_VALVE_CLOSE,
+    CMD_VALVE_OPEN,
+    DOMAIN,
+)
+from .coordinator import JudoConfigEntry
+from .entity import JudoEntity, async_follow_model
+from .removed import async_remove_entity
 
-# Writes go one at a time; the module serializes them anyway.
-PARALLEL_UPDATES = 1
+# The client decides which request goes first: closing the valve must not wait
+# for another button that waits for its turn.
+PARALLEL_UPDATES = 0
 
 
 @dataclass(kw_only=True, frozen=True)
 class JudoButtonDescription(ButtonEntityDescription):
     """Describes a JUDO button."""
 
-    press_fn: Callable[[JudoApi], Awaitable[None]]
-    # Fetch the cloud values afterwards: no local register shows the result,
-    # only the cloud status does.
-    refresh_cloud: bool = False
+    # Units without it may accept the command without doing what the button says.
+    command: str
+    # A second press while the first one waits for its turn would do it twice.
+    once: bool = False
 
 
 BUTTONS: tuple[JudoButtonDescription, ...] = (
     JudoButtonDescription(
         key="regeneration",
         translation_key="regeneration",
-        press_fn=lambda api: api.start_regeneration(),
-        refresh_cloud=True,
+        command=CMD_REGENERATION_START,
+        once=True,
     ),
-)
-
-# Only for units with a shut-off valve (VALVE_TYPES): elsewhere the module accepts
-# the command, but the water keeps running.
-LEAKAGE_BUTTONS: tuple[JudoButtonDescription, ...] = (
-    # Activate leakage protection (close the main water valve).
     JudoButtonDescription(
         key="leakage_close",
         translation_key="leakage_close",
-        press_fn=lambda api: api.close_leakage_valve(),
+        command=CMD_VALVE_CLOSE,
     ),
-    # Deactivate leakage protection (open the main water valve).
     JudoButtonDescription(
         key="leakage_open",
         translation_key="leakage_open",
-        press_fn=lambda api: api.open_leakage_valve(),
+        command=CMD_VALVE_OPEN,
+    ),
+    # No button to end it: that opens the valve, also one a leak has closed.
+    JudoButtonDescription(
+        key="vacation_start",
+        translation_key="vacation_start",
+        command=CMD_VACATION_START,
     ),
 )
 
@@ -61,35 +66,17 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up the buttons of a config entry."""
-    coordinator = entry.runtime_data
-    async_add_entities(JudoButton(coordinator, desc) for desc in BUTTONS)
-    added = False
-
-    @callback
-    def update_leakage_buttons() -> None:
-        """Add or remove the leakage buttons once it is known what the unit has."""
-        nonlocal added
-        if coordinator.has_valve and not added:
-            async_add_entities(
-                JudoButton(coordinator, desc) for desc in LEAKAGE_BUTTONS
-            )
-            added = True
-        elif coordinator.has_valve is False:
-            _remove_leakage_buttons(hass, entry)
-            added = False
-
-    update_leakage_buttons()
-    entry.async_on_unload(coordinator.async_add_listener(update_leakage_buttons))
-
-
-def _remove_leakage_buttons(hass: HomeAssistant, entry: JudoConfigEntry) -> None:
-    """Remove the buttons; up to 0.3.3 every unit had them."""
-    ent_reg = er.async_get(hass)
-    for desc in LEAKAGE_BUTTONS:
-        if entity_id := ent_reg.async_get_entity_id(
-            Platform.BUTTON, DOMAIN, f"{entry.entry_id}_{desc.key}"
-        ):
-            ent_reg.async_remove(entity_id)
+    # Up to 0.3.4 the vacation mode was a switch that could not be turned off.
+    async_remove_entity(hass, entry, Platform.SWITCH, "vacation_mode")
+    async_follow_model(
+        hass,
+        entry,
+        Platform.BUTTON,
+        BUTTONS,
+        lambda desc, family: desc.command in family.commands,
+        lambda desc: JudoButton(entry, desc),
+        async_add_entities,
+    )
 
 
 class JudoButton(JudoEntity, ButtonEntity):
@@ -99,20 +86,25 @@ class JudoButton(JudoEntity, ButtonEntity):
     _always_available = True
 
     def __init__(
-        self, coordinator: JudoCoordinator, description: JudoButtonDescription
+        self, entry: JudoConfigEntry, description: JudoButtonDescription
     ) -> None:
         """Initialize the button."""
-        super().__init__(coordinator, description.key)
+        super().__init__(entry.runtime_data.unit, description.key)
         self.entity_description = description
+        self._cloud = entry.runtime_data.cloud
+        self._pressed = False
 
     async def async_press(self) -> None:
         """Send the action to the module."""
-        await self.coordinator.async_write(
-            self.entity_description.press_fn(self.coordinator.api)
-        )
-        if self.entity_description.refresh_cloud:
-            # In the background: presses go one at a time, and a valve action
-            # must not wait for myjudo.eu. Cancelled on unload.
-            self.coordinator.config_entry.async_create_background_task(
-                self.hass, self.coordinator.async_refresh_cloud(), "judo cloud refresh"
+        if self._pressed and self.entity_description.once:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="action_pending"
             )
+        self._pressed = True
+        try:
+            await self.coordinator.async_act(self.entity_description.command)
+        finally:
+            self._pressed = False
+            if self._cloud is not None:
+                # Also after a failure: the command may have arrived.
+                self._cloud.async_follow_up()

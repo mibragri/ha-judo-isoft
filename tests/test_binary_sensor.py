@@ -7,7 +7,14 @@ from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 
-from .conftest import FakeJudo, make_entry, next_cycle, setup_entry, state
+from .conftest import (
+    FakeJudo,
+    default_registers,
+    make_entry,
+    next_cycle,
+    setup_entry,
+    state,
+)
 
 
 async def test_connectivity_follows_the_last_refresh(
@@ -16,8 +23,11 @@ async def test_connectivity_follows_the_last_refresh(
     """Off while the module fails, on again when it answers (J12)."""
     entry = make_entry()
     await setup_entry(hass, entry)
-    assert state(hass, entry, "binary_sensor", "connectivity").state == STATE_ON
-    judo.broken.add("2800")
+    current = state(hass, entry, "binary_sensor", "connectivity")
+    assert current.state == STATE_ON
+    assert current.attributes["device_class"] == "connectivity"
+    assert current.attributes["friendly_name"] == "JUDO i-soft K Connected"
+    judo.broken |= set(default_registers())
     await next_cycle(hass, freezer)
     assert state(hass, entry, "binary_sensor", "connectivity").state == STATE_OFF
     judo.broken.clear()
